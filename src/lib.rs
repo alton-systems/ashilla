@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Ashilla: a small Lisp for extending an editor, made for ae's light
-//! tier (ADR 0025), in safe Rust and with no dependency beyond `std`.
-//! It grew from the Lisp spike (`docs/spikes/lisp.md`), which asked it
-//! the same questions as the Steel and Luau spikes. `docs/ashilla.md`
-//! describes the language for people who write it.
+//! Ashilla: a small Lisp for extending an editor, in safe Rust and with
+//! no dependency beyond `std`. `docs/language.md` describes the language
+//! for people who write it; `docs/report.md` says how it was tested, and
+//! why it is built this way.
 //!
-//! **It never depends on ae.** Whatever belongs to the program that
-//! embeds it (its buffers, their history, its permissions) comes in
+//! **It never depends on a program that embeds it.** Whatever belongs to
+//! that program (its buffers, their history, its permissions) comes in
 //! through the [`Host`]: the editor lends its [`Effects`] for a call,
-//! and approves and performs each use. ae is one such program
-//! (`crates/ae/src/ashilla_host.rs`); CI fails if this crate gains a
-//! dependency on any of ae's crates.
+//! and approves and performs each use. The ae editor, which Ashilla was
+//! made for, is one such program. CI fails if this crate gains any
+//! dependency.
 //!
 //! It is a language specialised for extensions, not a general Lisp:
 //!
@@ -33,6 +32,11 @@
 //! capability list. Nothing is shared between engines but the host.
 
 #![forbid(unsafe_code)]
+
+/// Runs the README's Rust as a test.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
 
 mod builtins;
 mod compile;
