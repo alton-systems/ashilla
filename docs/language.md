@@ -91,7 +91,8 @@ A number is an integer or an exact rational, and nothing is ever rounded:
 - **Written** as a fraction, `1/3`, or a decimal, `0.53`, which is the
   same number as `53/100`. Both need a digit on each side of the `/` or the
   point, and take one sign, in front. `.5`, `5.` and `1e3` are names, not
-  numbers.
+  numbers, and the error for one says what to write: `unbound variable: .5
+  (write 0.5)`.
 - **One form each.** A rational is kept in lowest terms, with the sign on
   the numerator, and one equal to an integer is that integer: `2/4` is
   `1/2`, and `4/2` and `2.0` are `2`. `integer?` tells which it is;

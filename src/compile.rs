@@ -712,7 +712,7 @@ impl<'m> Compiler<'m> {
                     e.op(Op::Base(slot))?
                 }
                 _ => {
-                    return Err(msg(format!("unbound variable: {}", self.heap.name(g))));
+                    return Err(msg(crate::vm::unbound(self.heap.name(g))));
                 }
             },
         }

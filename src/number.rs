@@ -198,6 +198,50 @@ impl Num {
         Num::new(sign * num, den).ok_or(NotANumber::OutOfRange)
     }
 
+    /// How to write the number that the name `text` was probably meant to
+    /// be: `0.5` for `.5`, `5` for `5.`, `1000` for `1e3`. `None` for any
+    /// other name, and for a number that doesn't fit or is long to write.
+    pub(crate) fn meant(text: &str) -> Option<String> {
+        const LONGEST: usize = 40;
+        if text.len() > LONGEST {
+            return None;
+        }
+        let (sign, body) = match text.strip_prefix('-') {
+            Some(body) => ("-", body),
+            None => ("", text.strip_prefix('+').unwrap_or(text)),
+        };
+        let (body, exponent) = match body.split_once(['e', 'E']) {
+            Some((body, e)) => (body, e.parse::<i32>().ok()?),
+            None => (body, 0),
+        };
+        let (whole, places) = body.split_once('.').unwrap_or((body, ""));
+        let mut digits = format!("{whole}{places}");
+        if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        // Where the point goes in `digits`, with zeros put in to reach it.
+        let mut point = i32::try_from(whole.len()).ok()?.checked_add(exponent)?;
+        if point.unsigned_abs() as usize > LONGEST {
+            return None;
+        }
+        while point < 1 {
+            digits.insert(0, '0');
+            point += 1;
+        }
+        while digits.len() < point as usize {
+            digits.push('0');
+        }
+        let (whole, places) = digits.split_at(point as usize);
+        let whole = match whole.trim_start_matches('0') {
+            "" => "0",
+            whole => whole,
+        };
+        let places = places.trim_end_matches('0');
+        let dot = if places.is_empty() { "" } else { "." };
+        let written = format!("{sign}{whole}{dot}{places}");
+        Num::parse(&written).is_ok().then_some(written)
+    }
+
     /// Whether it can be written as a decimal that ends: whether only 2
     /// and 5 divide its denominator.
     pub(crate) fn has_decimal(self) -> bool {

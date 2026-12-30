@@ -144,7 +144,7 @@ checks them.
 | Message | From | Fix |
 |---|---|---|
 | `unbound variable: cadr` | `(cadr '(1 2))` | It doesn't exist, or a `let` needs to be `let*`. |
-| `unbound variable: .5` | `(+ .5 1)` | `0.5`: a digit on each side of the point. |
+| `unbound variable: .5 (write 0.5)` | `(+ .5 1)` | A digit on each side of the point, and no exponent. |
 | `expected an integer, got 3/2` | `(vector-ref (vector 1 2 3) (/ 3 2))` | `quotient` for an index. |
 | `rational overflow` | `(* 1/9223372036854775807 1/2)` | Use denominators that share factors. |
 | `number out of range` | `0.12345678901234567891` | Fewer digits. |

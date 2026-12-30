@@ -99,6 +99,15 @@ impl From<OutOfMemory> for Error {
     }
 }
 
+/// The error for a name that means nothing here. One that looks like a
+/// number was meant to be one.
+pub(crate) fn unbound(name: &str) -> String {
+    match Num::meant(name) {
+        Some(number) => format!("unbound variable: {name} (write {number})"),
+        None => format!("unbound variable: {name}"),
+    }
+}
+
 pub(crate) fn read_error(e: ReadError) -> Error {
     match e {
         ReadError::Syntax(m) => Error::Syntax(m),
@@ -572,10 +581,7 @@ impl Machine {
                         let v = match self.base.get(s as usize) {
                             Some(Some(v)) => *v,
                             _ => {
-                                return Err(Fault::error(format!(
-                                    "unbound variable: {}",
-                                    self.slot_name(s)
-                                )));
+                                return Err(Fault::error(unbound(self.slot_name(s))));
                             }
                         };
                         self.stack.push(v)?;
@@ -912,10 +918,7 @@ impl Machine {
         if let Some(Some(v)) = self.base.get(i) {
             return Ok(*v);
         }
-        Err(Fault::error(format!(
-            "unbound variable: {}",
-            self.slot_name(s)
-        )))
+        Err(Fault::error(unbound(self.slot_name(s))))
     }
 
     fn slot_name(&self, s: u32) -> &str {
