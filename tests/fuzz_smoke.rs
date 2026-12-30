@@ -13,8 +13,8 @@ use ashilla::{Data, Effect, Error, Event, Host, Limits, Package, check_selection
 
 mod generate;
 use generate::{
-    Gen, buffer_call, builtins, copy_is_within_its_charge, form, number, numbers_are_reduced, pick,
-    places_are_right, shared,
+    Gen, add_constructors, buffer_call, builtins, constructor_call, copy_is_within_its_charge,
+    form, made_values_stay_apart, number, numbers_are_reduced, pick, places_are_right, shared,
 };
 
 /// The words that aren't functions of the base library.
@@ -73,6 +73,8 @@ struct Outcomes {
     ok: usize,
     /// How many of those gave a rational.
     rationals: usize,
+    /// How many values of constructors were in them.
+    made: usize,
     /// How many places of results, and of errors, were checked.
     places: usize,
     error_places: usize,
@@ -119,6 +121,7 @@ fn run_one(p: &mut Package, src: &str, sources: &mut Sources, seen: &mut Outcome
         Ok(Ok(value)) => {
             assert!(numbers_are_reduced(&value), "{src:?} gave {value}");
             copy_is_within_its_charge(p, &value);
+            seen.made += made_values_stay_apart(&value, &mut sources.reader);
             seen.ok += 1;
             seen.rationals += usize::from(matches!(value, Data::Ratio(_)));
         }
@@ -148,6 +151,7 @@ fn generated_source_never_panics() {
         fuel: 200_000,
     };
     let mut p = Package::load_granted("fuzz", &[], vec![], "", &host, limits).unwrap();
+    add_constructors(&mut p);
     let mut g = Gen::random(0x5eed);
     let cases = if cfg!(debug_assertions) {
         3_000
@@ -158,7 +162,7 @@ fn generated_source_never_panics() {
     let mut sources = Sources::new("");
     for _ in 0..cases {
         let n = 1 + g.below(40);
-        let src: String = match g.below(4) {
+        let src: String = match g.below(5) {
             0 => {
                 let bytes: Vec<u8> = (0..n).map(|_| g.next() as u8).collect();
                 String::from_utf8_lossy(&bytes).into_owned()
@@ -171,6 +175,7 @@ fn generated_source_never_panics() {
                 })
                 .collect::<Vec<_>>()
                 .join(" "),
+            2 => constructor_call(&mut g, 3),
             _ => (0..1 + g.below(3))
                 .map(|_| form(&mut g, 5))
                 .collect::<Vec<_>>()
@@ -183,6 +188,7 @@ fn generated_source_never_panics() {
     assert!(
         seen.ok > cases / 50
             && seen.rationals > 0
+            && seen.made > cases / 100
             && seen.places > cases / 100
             && seen.error_places > cases / 300
             && seen.raised > cases / 20
@@ -289,11 +295,15 @@ fn shared_values_cross_within_their_charge() {
     let mut seen = Outcomes::default();
     for _ in 0..cases {
         let mut p = Package::load_granted("fuzz", &[], vec![], "", &host, limits).unwrap();
+        add_constructors(&mut p);
         run_one(&mut p, &shared(&mut g), &mut Sources::new(""), &mut seen);
         assert!(p.memory_used() <= limits.memory);
     }
     println!("{seen:?}");
-    assert!(seen.ok > cases / 10 && seen.limits > cases / 10, "{seen:?}");
+    assert!(
+        seen.ok > cases / 10 && seen.limits > cases / 10 && seen.made > cases,
+        "{seen:?}"
+    );
 }
 
 /// The programs the libFuzzer targets start from still run as they are, and
@@ -315,6 +325,7 @@ fn the_fuzz_seeds_use_every_buffer_function() {
             ashilla::DEFAULT_LIMITS,
         )
         .unwrap();
+        add_constructors(&mut p);
         if let Err(e) = p.run(&std::fs::read_to_string(&path).unwrap()) {
             panic!("{}: {e}", path.display());
         }

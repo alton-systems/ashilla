@@ -94,6 +94,9 @@ at the top level) `try`. Procedures:
 | Control | `apply error raise eval-in` |
 | With a capability | `read-file narrow buffer-read buffer-edit buffer-selections buffer-line-count buffer-line-of buffer-line buffer-open` |
 
+A host may add **constructors**, procedures that only write their call down:
+the value can be passed around, and not opened. Its guide says which.
+
 `(fold f start list)` calls `(f so-far item)`. `(map-ref m key default)`.
 `(try expr (lambda (e) ...))`, where `e` is the message or the raised value.
 

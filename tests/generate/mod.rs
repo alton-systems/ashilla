@@ -8,7 +8,7 @@
 
 use std::sync::LazyLock;
 
-use ashilla::{Data, Package, Place};
+use ashilla::{Data, Made, Package, Place, transfer};
 
 /// Where the choices come from.
 pub enum Gen<'a> {
@@ -60,7 +60,17 @@ pub fn builtins() -> &'static [&'static str] {
     &WORDS
 }
 
+/// Gives `p` the constructors that [`form`] and [`shared`] call.
+pub fn add_constructors(p: &mut Package) {
+    p.constructor("made-of-any", ..).unwrap();
+    p.constructor("made-of-one", 1..=1).unwrap();
+    p.constructor("made-of-two", 2..=2).unwrap();
+}
+
 const ATOMS: &[&str] = &[
+    "made-of-any",
+    "made-of-one",
+    "(made-of-any)",
     "0",
     "1",
     "-1",
@@ -144,6 +154,7 @@ pub fn numbers_are_reduced(d: &Data) -> bool {
             r.denominator() > 1 && a == 1
         }
         Data::List(xs) | Data::Vector(xs) => xs.iter().all(numbers_are_reduced),
+        Data::Made(made) => made.args.iter().all(numbers_are_reduced),
         Data::Map(entries) => entries
             .iter()
             .all(|(k, v)| numbers_are_reduced(k) && numbers_are_reduced(v)),
@@ -199,6 +210,7 @@ fn gather<'a>(
     }
     let inside: Vec<&Data> = match value {
         Data::List(xs) | Data::Vector(xs) => xs.iter().take(*left).collect(),
+        Data::Made(made) => made.args.iter().take(*left).collect(),
         Data::Map(entries) => entries.iter().take(*left).map(|(_, v)| v).collect(),
         _ => return,
     };
@@ -206,6 +218,46 @@ fn gather<'a>(
         path.push(i);
         gather(p, x, path, left, out);
         path.pop();
+    }
+}
+
+/// Panics unless what constructors made in `value`, a result, stays out of
+/// `other`, another package, and each has a number of its own. How many
+/// there were.
+pub fn made_values_stay_apart(value: &Data, other: &mut Package) -> usize {
+    let mut made = Vec::new();
+    gather_made(value, &mut made);
+    if !made.is_empty() {
+        assert!(transfer(value).is_err(), "{value} crossed");
+        let entered = other.call("list", std::slice::from_ref(value));
+        assert!(entered.is_err(), "{value} went in as {entered:?}");
+    }
+    made.sort_by_key(|m| m.serial);
+    for two in made.windows(2) {
+        // As they are written: each copy of a procedure is a pin of its own.
+        let same = two[0].name == two[1].name && shown(two[0]) == shown(two[1]);
+        assert!(two[0].serial != two[1].serial || same, "{two:?}");
+    }
+    made.len()
+}
+
+fn shown(made: &Made) -> Vec<String> {
+    made.args.iter().map(Data::to_string).collect()
+}
+
+/// Up to 200 of them: enough of a large result.
+fn gather_made<'a>(d: &'a Data, out: &mut Vec<&'a Made>) {
+    if out.len() == 200 {
+        return;
+    }
+    match d {
+        Data::Made(made) => {
+            out.push(made);
+            made.args.iter().for_each(|x| gather_made(x, out));
+        }
+        Data::List(xs) | Data::Vector(xs) => xs.iter().for_each(|x| gather_made(x, out)),
+        Data::Map(entries) => entries.iter().for_each(|(_, v)| gather_made(v, out)),
+        _ => {}
     }
 }
 
@@ -224,6 +276,12 @@ pub fn copy_is_within_its_charge(p: &Package, copy: &Data) {
 pub fn bytes_inside(d: &Data) -> usize {
     match d {
         Data::Str(s) | Data::Sym(s) => s.capacity(),
+        Data::Made(made) => {
+            size_of::<Made>()
+                + made.name.capacity()
+                + made.args.capacity() * size_of::<Data>()
+                + made.args.iter().map(bytes_inside).sum::<usize>()
+        }
         Data::List(xs) | Data::Vector(xs) => {
             xs.capacity() * size_of::<Data>() + xs.iter().map(bytes_inside).sum::<usize>()
         }
@@ -249,6 +307,8 @@ pub fn shared(g: &mut Gen) -> String {
             "(cons v (list v))",
             "(let ((m (make-map))) (map-set! m 'a v) (map-set! m \"b\" v) m)",
             "(list v (vector v \"text\" car))",
+            "(made-of-two v v)",
+            "(made-of-any v (list v) \"text\")",
         ],
     );
     let start = match g.below(4) {
@@ -278,6 +338,25 @@ pub fn form(g: &mut Gen, depth: usize) -> String {
     };
     let args: Vec<String> = (0..g.below(4)).map(|_| form(g, depth - 1)).collect();
     format!("({head} {})", args.join(" "))
+}
+
+/// A call of a constructor, mostly with as many arguments as it takes, each
+/// a form or another such call.
+pub fn constructor_call(g: &mut Gen, depth: usize) -> String {
+    let (name, takes) = match g.below(3) {
+        0 => ("made-of-any", g.below(4)),
+        1 => ("made-of-one", 1),
+        _ => ("made-of-two", 2),
+    };
+    let takes = if g.below(10) == 0 { g.below(4) } else { takes };
+    let args: Vec<String> = (0..takes)
+        .map(|_| match g.below(3) {
+            0 if depth > 0 => constructor_call(g, depth - 1),
+            1 => form(g, 2),
+            _ => form(g, 0),
+        })
+        .collect();
+    format!("({name} {})", args.join(" "))
 }
 
 /// A byte offset or a line number: mostly a small one, that may be in

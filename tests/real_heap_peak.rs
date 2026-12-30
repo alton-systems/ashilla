@@ -137,6 +137,17 @@ fn working_memory_stays_within_twice_the_budget() {
             "(let loop ((i 0) (v 1)) (if (= i 40) v (loop (+ i 1) (let ((m (make-map))) (map-set! m \"a\" v) (map-set! m 'b v) m))))",
         ),
         (
+            "a constructor's values doubled 40 times, copied for the host",
+            String::new(),
+            "(let loop ((i 0) (v 1)) (if (= i 40) v (loop (+ i 1) (made v v))))",
+        ),
+        (
+            "a constructor's value many times, copied for the host",
+            String::new(),
+            "(make-vector 60000 (made))",
+        ),
+        ("a constructor of many arguments", big_list.into(), "(apply made l)"),
+        (
             "a short text many times, copied for the host",
             String::new(),
             "(make-vector 60000 \"x\")",
@@ -167,6 +178,7 @@ fn working_memory_stays_within_twice_the_budget() {
             },
         )
         .unwrap();
+        p.constructor("made", ..).unwrap();
         if !setup.is_empty() {
             p.run(&setup)
                 .unwrap_or_else(|e| panic!("{label}: setup: {e}"));

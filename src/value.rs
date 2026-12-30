@@ -26,6 +26,9 @@ pub(crate) enum Value {
     Int(i64, ShortAt),
     Sym(Sym),
     Builtin(u16),
+    /// Entry `i` of the engine's own list of constructors, which the host
+    /// named. Calling one makes an [`Obj::Made`].
+    Constructor(u32),
     Cap(u32),
     Obj(Handle),
 }
@@ -49,6 +52,14 @@ pub(crate) enum Obj {
     Str(Rc<str>, At),
     Vector(Vec<Value>),
     Map(HashMap<Key, Value>),
+    /// What a constructor made: which one, the arguments it was called with,
+    /// and its number among all that this engine made. Immutable, and no
+    /// operation in the language looks inside.
+    Made {
+        constructor: u32,
+        serial: u64,
+        args: Box<[Value]>,
+    },
     /// Compiled code and the upvalues it captured, in the order its
     /// code names them (`Op::Upval`).
     Closure(Code, Box<[Handle]>),

@@ -5,7 +5,8 @@
 //! an internal error, never gives a rational that isn't in lowest
 //! terms, never says that a value was written where it wasn't, never goes
 //! over its memory budget, never hands the host a copy larger than what was
-//! left of it, and the engine keeps working afterwards.
+//! left of it, never lets what a constructor made into another package, and
+//! the engine keeps working afterwards.
 //!
 //! An input that is text is the source. One that isn't is a list of
 //! choices for the generator of `tests/fuzz_smoke.rs`, which makes a few
@@ -29,8 +30,8 @@ use libfuzzer_sys::fuzz_target;
 #[path = "../../tests/generate/mod.rs"]
 mod generate;
 use generate::{
-    Gen, buffer_call, copy_is_within_its_charge, form, numbers_are_reduced, places_are_right,
-    shared,
+    Gen, add_constructors, buffer_call, constructor_call, copy_is_within_its_charge, form,
+    made_values_stay_apart, numbers_are_reduced, places_are_right, shared,
 };
 
 const SETUP: &str = "(define buf (map-ref caps 'buffer)) (define own (map-ref caps 'own))";
@@ -46,9 +47,10 @@ fn chunks(data: &[u8], buffer_functions: &[String]) -> Vec<String> {
     }
     let mut g = Gen::Bytes(data);
     (0..1 + g.below(6))
-        .map(|_| match g.below(12) {
+        .map(|_| match g.below(13) {
             0..3 => form(&mut g, 4),
             3 => shared(&mut g),
+            4 => constructor_call(&mut g, 3),
             _ => {
                 let name = &buffer_functions[g.below(buffer_functions.len())];
                 buffer_call(&mut g, name)
@@ -70,6 +72,7 @@ fuzz_target!(|data: &[u8]| {
         LIMITS,
     )
     .unwrap();
+    add_constructors(&mut p);
     let mut names = p.base_names();
     names.retain(|n| n.starts_with("buffer-"));
     let chunks = chunks(data, &names);
@@ -85,6 +88,7 @@ fuzz_target!(|data: &[u8]| {
         if let Ok(value) = &result {
             assert!(numbers_are_reduced(value), "{value}");
             copy_is_within_its_charge(&p, value);
+            made_values_stay_apart(value, &mut reader);
         }
         assert!(p.memory_used() <= LIMITS.memory);
         let (version, text) = host.buffer(id);

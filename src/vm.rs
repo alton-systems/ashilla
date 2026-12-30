@@ -124,6 +124,14 @@ pub(crate) fn compile_error(e: CErr) -> Error {
     }
 }
 
+/// A procedure the host named, and how many arguments it takes. It runs
+/// nothing: a call is written down as a value.
+struct Constructor {
+    name: Rc<str>,
+    least: usize,
+    most: Option<usize>,
+}
+
 /// One call: the function, where it is, and its window: slot `i` of
 /// the function is `stack[base + i]`, and the closure itself sits just
 /// below, at `stack[base - 1]`.
@@ -153,8 +161,13 @@ pub(crate) struct Machine {
     pub(crate) heap: Heap,
     pub(crate) sp: Specials,
     pub(crate) slots: Slots,
-    /// Builtins and the prelude, by slot: the same for every module.
+    /// Builtins, the prelude and the host's constructors, by slot: the same
+    /// for every module.
     pub(crate) base: Buf<Option<Value>>,
+    /// `Value::Constructor(i)` is `constructors[i]`.
+    constructors: Buf<Constructor>,
+    /// How many values the constructors have made.
+    made: u64,
     pub(crate) globals: Buf<Option<Value>>,
     pub(crate) macros: HashMap<Sym, Rc<Rules>>,
     /// The version being replaced while a new one loads.
@@ -204,6 +217,8 @@ impl Machine {
         }
         let mut m = Machine {
             globals: heap.buf(),
+            constructors: heap.buf(),
+            made: 0,
             stack: heap.buf(),
             open: heap.buf(),
             tries: heap.buf(),
@@ -709,6 +724,7 @@ impl Machine {
         let f = self.stack[fpos];
         let (proto, closure) = match f {
             Value::Builtin(id) => return self.call_builtin(id, fpos, tail),
+            Value::Constructor(id) => return self.construct(id, fpos, tail),
             Value::Obj(h) => match self.heap.get(h) {
                 Some(Obj::Closure(p, _)) => (p.clone(), h),
                 _ => {
@@ -885,21 +901,94 @@ impl Machine {
         args.clear();
         self.argbuf = args;
         match result? {
-            Action::Value(v) => {
-                self.stack.truncate(fpos);
-                self.stack.push(v)?;
-                if tail && !self.frames.is_empty() {
-                    self.ret()?;
-                    return Ok(true);
-                }
-                Ok(false)
-            }
+            Action::Value(v) => self.give(v, fpos, tail),
             Action::Call(g, gargs) => {
                 self.stack.truncate(fpos);
                 self.stack.push(g)?;
                 self.stack.extend_from_slice(&gargs)?;
                 self.call(gargs.len(), tail)
             }
+        }
+    }
+
+    /// Puts the value of a call that made no frame where the call was, and
+    /// returns it if the call was in tail position. Whether the frame on
+    /// top changed.
+    fn give(&mut self, v: Value, fpos: usize, tail: bool) -> Result<bool, Fault> {
+        self.stack.truncate(fpos);
+        self.stack.push(v)?;
+        if tail && !self.frames.is_empty() {
+            self.ret()?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Calls a constructor: the arguments on the stack, whatever they are,
+    /// become a value.
+    fn construct(&mut self, id: u32, fpos: usize, tail: bool) -> Result<bool, Fault> {
+        let Some(c) = self.constructors.get(id as usize) else {
+            return Err(Fault::internal("unknown constructor"));
+        };
+        let n = self.stack.len() - fpos - 1;
+        if n < c.least || c.most.is_some_and(|most| n > most) {
+            let takes = match c.most {
+                Some(most) if most == c.least => most.to_string(),
+                Some(most) => format!("{} to {most}", c.least),
+                None => format!("at least {}", c.least),
+            };
+            return Err(Fault::error(format!(
+                "{}: expected {takes} argument(s), got {n}",
+                c.name
+            )));
+        }
+        self.burn(n as u64)?;
+        self.ensure(HEADER + SLOT * n)?;
+        self.made += 1;
+        let made = self.heap.made(id, self.made, &self.stack[fpos + 1..])?;
+        self.give(Value::Obj(made), fpos, tail)
+    }
+
+    /// Adds a constructor called `name` beside the base library, whose names
+    /// it can't take.
+    pub(crate) fn add_constructor(
+        &mut self,
+        name: &str,
+        least: usize,
+        most: Option<usize>,
+    ) -> Result<(), Error> {
+        let refuse = |why: &str| Err(Error::Host(format!("a constructor called {name:?}: {why}")));
+        let read = read_all(name, 0, &mut self.heap);
+        let sym = match read.as_deref() {
+            Ok([Datum::Sym(s)]) if self.heap.name(*s) == name => *s,
+            Err(ReadError::OutOfMemory) => return Err(Error::OutOfMemory),
+            _ => return refuse("that is no name"),
+        };
+        if self.sp.reserved(sym) || ["caps", "state"].contains(&name) {
+            return refuse("the language uses that name");
+        }
+        if most.is_some_and(|most| most < least) {
+            return refuse("it takes no number of arguments");
+        }
+        let slot = self.slots.get_or_add(sym) as usize;
+        if self.base.len() <= slot {
+            self.base.resize(slot + 1, None)?;
+        }
+        if self.base[slot].is_some() {
+            return refuse("there is one, or a procedure of the base library");
+        }
+        let id = self.constructors.len() as u32;
+        let name = self.heap.name_rc(sym);
+        self.constructors.push(Constructor { name, least, most })?;
+        self.base[slot] = Some(Value::Constructor(id));
+        Ok(())
+    }
+
+    /// The name of constructor `id`.
+    pub(crate) fn constructor_name(&self, id: u32) -> Rc<str> {
+        match self.constructors.get(id as usize) {
+            Some(c) => c.name.clone(),
+            None => "?".into(),
         }
     }
 
@@ -1032,6 +1121,11 @@ impl Machine {
                 out.push_str(name);
                 out.push('>');
             }
+            Value::Constructor(id) => {
+                out.push_str("#<procedure ");
+                out.push_str(&self.constructor_name(id));
+                out.push('>');
+            }
             Value::Cap(_) => out.push_str("#<capability>"),
             Value::Obj(h) => match self.heap.get(h) {
                 None => out.push_str("#<stale>"),
@@ -1100,6 +1194,11 @@ impl Machine {
                         }
                     }
                     out.push(')');
+                }
+                Some(Obj::Made { constructor, .. }) => {
+                    out.push_str("#<");
+                    out.push_str(&self.constructor_name(*constructor));
+                    out.push('>');
                 }
                 Some(Obj::Map(m)) => out.push_str(&format!("#<map of {}>", m.len())),
                 Some(Obj::Closure(p, _)) => {

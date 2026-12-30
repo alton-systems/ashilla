@@ -6,8 +6,8 @@
 //! charged by one private function, [`Meter::charge`], before it is
 //! allocated:
 //!
-//! - objects: pairs, rationals, strings, vectors, maps, closures, upvalues, and
-//!   the entries a map grows by;
+//! - objects: pairs, rationals, strings, vectors, maps, closures, upvalues,
+//!   what a host's constructor makes, and the entries a map grows by;
 //! - symbols, names included, and the aliases macro expansion makes;
 //! - compiled code, for as long as anything holds it;
 //! - call frames;
@@ -593,6 +593,20 @@ impl Heap {
         self.object(HEADER + SLOT * items.len(), || Obj::Vector(items.to_vec()))
     }
 
+    /// What constructor number `constructor` makes of `args`.
+    pub(crate) fn made(
+        &mut self,
+        constructor: u32,
+        serial: u64,
+        args: &[Value],
+    ) -> Result<Handle, OutOfMemory> {
+        self.object(HEADER + SLOT * args.len(), || Obj::Made {
+            constructor,
+            serial,
+            args: args.into(),
+        })
+    }
+
     /// An empty map; `map_set` grows it.
     pub(crate) fn map(&mut self) -> Result<Handle, OutOfMemory> {
         self.object(HEADER, || Obj::Map(HashMap::new()))
@@ -811,6 +825,7 @@ impl Heap {
                 }
                 Obj::Str(..) | Obj::Ratio(..) => {}
                 Obj::Vector(xs) => xs.iter().for_each(|x| push(&mut work, x)),
+                Obj::Made { args, .. } => args.iter().for_each(|x| push(&mut work, x)),
                 Obj::Map(m) => m.values().for_each(|x| push(&mut work, x)),
                 Obj::Closure(_, upvals) => work.extend(upvals.iter()),
                 // An open upvalue's variable is on the stack, a root.

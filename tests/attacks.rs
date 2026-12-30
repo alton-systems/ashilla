@@ -382,7 +382,8 @@ fn doubled(depth: usize, start: &str, wrap: &str) -> String {
     format!("(let loop ((i 0) (v {start})) (if (= i {depth}) v (loop (+ i 1) {wrap})))")
 }
 
-const WRAPS: [&str; 4] = [
+const WRAPS: [&str; 5] = [
+    "(pair-of v v)",
     "(list v v)",
     "(vector v v)",
     "(let ((m (make-map))) (map-set! m 1 v) (map-set! m 2 v) m)",
@@ -396,6 +397,7 @@ fn a_shared_result_is_charged_as_the_copy_it_becomes() {
     let mut w = world();
     // The case that was found, at the default budget: it was charged 25 KB,
     // and took 0.9 s in release.
+    w.a.constructor("pair-of", 2..=2).unwrap();
     let found = doubled(22, "1", "(list v v)");
     assert_eq!(w.a.run(&found), Err(Error::OutOfMemory));
     // The budget is what bounds the copy, so a small one is quicker to test.
@@ -426,6 +428,7 @@ fn a_shared_result_is_charged_as_the_copy_it_becomes() {
 fn leaves(d: &Data) -> usize {
     match d {
         Data::List(xs) | Data::Vector(xs) => xs.iter().map(leaves).sum(),
+        Data::Made(made) => made.args.iter().map(leaves).sum(),
         Data::Map(entries) => entries.iter().map(|(_, v)| leaves(v)).sum(),
         _ => 1,
     }

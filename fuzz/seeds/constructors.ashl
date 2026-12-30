@@ -1,0 +1,7 @@
+; SPDX-License-Identifier: MPL-2.0
+; Values of the host's constructors: nested, shared, kept, and refused.
+(define line (made-of-two "x..." 0.5))
+(map-set! state 'kept (map made-of-one (list line 1 '(2))))
+(define wrong (try (made-of-one) (lambda (e) e)))
+(define hidden (try (eval-in '() "(made-of-any 1)") (lambda (e) e)))
+(list wrong hidden (equal? line line) (made-of-any line line (map-ref state 'kept)))
