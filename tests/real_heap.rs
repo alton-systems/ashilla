@@ -68,7 +68,12 @@ fn the_live_heap_stays_within_twice_what_is_charged() {
          (loop (+ i 1) (cons (eval-in '() \"(lambda () (vector {}))\") l)))",
         numbers.join(" ")
     );
-    let rows: [(&str, &str); 9] = [
+    let quoted = format!(
+        "(let loop ((i 0) (l '())) (map-set! state 'l l) \
+         (loop (+ i 1) (cons (eval-in '() \"(lambda () '({}))\") l)))",
+        "\\\"ab\\\" 7 1/3 ".repeat(300)
+    );
+    let rows: [(&str, &str); 11] = [
         (
             "pairs",
             "(let loop ((l '())) (map-set! state 'l l) (loop (cons 1 l)))",
@@ -89,6 +94,11 @@ fn the_live_heap_stays_within_twice_what_is_charged() {
             "short strings",
             "(let loop ((l '())) (map-set! state 'l l) (loop (cons (string-append \"ab\" \"cd\") l)))",
         ),
+        (
+            "strings written in the source, with their places",
+            "(let loop ((l '())) (map-set! state 'l l) (loop (cons \"abcd\" l)))",
+        ),
+        ("quoted strings and numbers in kept procedures", &quoted),
         (
             "map entries",
             "(let ((m (make-map))) (map-set! state 'm m) (let loop ((i 0)) (map-set! m i i) (loop (+ i 1))))",

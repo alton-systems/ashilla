@@ -65,6 +65,7 @@ use std::rc::Rc;
 use crate::compile::Proto;
 use crate::host::CapId;
 use crate::number::Ratio;
+use crate::place::At;
 use crate::reader::Datum;
 use crate::value::{Key, Obj, Upval, Value};
 
@@ -540,23 +541,23 @@ impl Heap {
         self.object(HEADER, || Obj::Pair(car, cdr))
     }
 
-    pub(crate) fn ratio(&mut self, r: Ratio) -> Result<Handle, OutOfMemory> {
-        self.object(HEADER, || Obj::Ratio(r))
+    pub(crate) fn ratio(&mut self, r: Ratio, at: At) -> Result<Handle, OutOfMemory> {
+        self.object(HEADER, || Obj::Ratio(r, at))
     }
 
     /// A string. Given a `&str`, the text is copied only once it is
     /// charged; given an `Rc<str>`, it is shared.
-    pub(crate) fn string<S>(&mut self, text: S) -> Result<Handle, OutOfMemory>
+    pub(crate) fn string<S>(&mut self, text: S, at: At) -> Result<Handle, OutOfMemory>
     where
         S: AsRef<str> + Into<Rc<str>>,
     {
         let size = HEADER.checked_add(text.as_ref().len()).ok_or(OutOfMemory)?;
-        self.object(size, || Obj::Str(text.into()))
+        self.object(size, || Obj::Str(text.into(), at))
     }
 
     /// A string object of the text built in `text`.
     pub(crate) fn string_from(&mut self, text: Text) -> Result<Handle, OutOfMemory> {
-        self.string(text.as_str())
+        self.string(text.as_str(), At::NOWHERE)
     }
 
     /// A vector of `n` copies of `fill`.
@@ -789,7 +790,7 @@ impl Heap {
                     push(&mut work, a);
                     push(&mut work, d);
                 }
-                Obj::Str(_) | Obj::Ratio(_) => {}
+                Obj::Str(..) | Obj::Ratio(..) => {}
                 Obj::Vector(xs) => xs.iter().for_each(|x| push(&mut work, x)),
                 Obj::Map(m) => m.values().for_each(|x| push(&mut work, x)),
                 Obj::Closure(_, upvals) => work.extend(upvals.iter()),
@@ -866,8 +867,8 @@ impl<T> DerefMut for Frames<T> {
 /// What materializing a datum is charged.
 pub(crate) fn datum_bytes(d: &Datum) -> usize {
     match d {
-        Datum::Ratio(_) => HEADER,
-        Datum::Str(s) => HEADER + s.len(),
+        Datum::Ratio(..) => HEADER,
+        Datum::Str(s, _) => HEADER + s.len(),
         Datum::List(items, tail) => {
             items.iter().map(|x| HEADER + datum_bytes(x)).sum::<usize>()
                 + tail.as_deref().map_or(0, datum_bytes)

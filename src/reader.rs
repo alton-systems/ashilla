@@ -13,6 +13,7 @@ pub(crate) const MAX_DEPTH: usize = 200;
 pub(crate) use crate::heap::Sym;
 use crate::heap::{Buf, Heap, OutOfMemory};
 use crate::number::{NotANumber, Num, Ratio};
+use crate::place::{At, ShortAt};
 
 /// Why reading failed.
 #[derive(Debug)]
@@ -34,9 +35,9 @@ type RResult<T> = Result<T, ReadError>;
 pub(crate) enum Datum {
     Nil,
     Bool(bool),
-    Int(i64),
-    Ratio(Ratio),
-    Str(Rc<str>),
+    Int(i64, ShortAt),
+    Ratio(Ratio, At),
+    Str(Rc<str>, At),
     Sym(Sym),
     /// A non-empty list, and its tail if it is dotted.
     List(Items, Option<Rc<Datum>>),
@@ -111,10 +112,12 @@ pub(crate) fn make_list(mut items: Buf<Datum>, tail: Datum) -> Result<Datum, Out
     })
 }
 
-/// The data in `src`, in order.
-pub(crate) fn read_all(src: &str, heap: &mut Heap) -> RResult<Buf<Datum>> {
+/// The data in `src`, in order. Its strings and numbers get their places in
+/// the source that is number `source` of the package; none if that is 0.
+pub(crate) fn read_all(src: &str, source: u32, heap: &mut Heap) -> RResult<Buf<Datum>> {
     let mut r = Reader {
         src,
+        source,
         b: src.as_bytes(),
         i: 0,
     };
@@ -131,6 +134,7 @@ pub(crate) fn read_all(src: &str, heap: &mut Heap) -> RResult<Buf<Datum>> {
 
 struct Reader<'a> {
     src: &'a str,
+    source: u32,
     b: &'a [u8],
     i: usize,
 }
@@ -230,7 +234,7 @@ impl Reader<'_> {
                     }
                     self.i += 1;
                 }
-                atom(&self.src[at..self.i], at, heap)
+                atom(&self.src[at..self.i], self.source, at, heap)
             }
         }
     }
@@ -297,7 +301,8 @@ impl Reader<'_> {
             match c {
                 b'"' => {
                     self.i += 1;
-                    return Ok(Datum::Str(out.into()));
+                    let at = At::new(self.source, start, self.i);
+                    return Ok(Datum::Str(out.into(), at));
                 }
                 b'\\' => {
                     let escaped = self.b.get(self.i + 1).copied();
@@ -334,7 +339,8 @@ impl Reader<'_> {
     }
 }
 
-fn atom(token: &str, at: usize, heap: &mut Heap) -> RResult<Datum> {
+fn atom(token: &str, source: u32, at: usize, heap: &mut Heap) -> RResult<Datum> {
+    let place = At::new(source, at, at + token.len());
     match token {
         "#t" | "#true" => Ok(Datum::Bool(true)),
         "#f" | "#false" => Ok(Datum::Bool(false)),
@@ -343,8 +349,8 @@ fn atom(token: &str, at: usize, heap: &mut Heap) -> RResult<Datum> {
             "unknown syntax {token} at byte {at}"
         ))),
         _ => match Num::parse(token) {
-            Ok(Num::Int(n)) => Ok(Datum::Int(n)),
-            Ok(Num::Ratio(r)) => Ok(Datum::Ratio(r)),
+            Ok(Num::Int(n)) => Ok(Datum::Int(n, place.into())),
+            Ok(Num::Ratio(r)) => Ok(Datum::Ratio(r, place)),
             Err(NotANumber::Other) => Ok(Datum::Sym(heap.intern(token)?)),
             Err(NotANumber::OutOfRange) => Err(ReadError::Syntax(if token.contains(['/', '.']) {
                 format!("number out of range: {token} at byte {at}")

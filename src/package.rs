@@ -12,6 +12,7 @@ use crate::error::Error;
 use crate::heap::{ENTRY, HEADER, SLOT};
 use crate::host::{CapId, Effect, Host};
 use crate::number::{Num, Ratio};
+use crate::place::{At, Place};
 use crate::value::{Key, Obj, Value};
 use crate::vm::{Machine, fatal};
 
@@ -277,6 +278,67 @@ impl Package {
         self.version
     }
 
+    /// The number of the last source given to `run` or `reload`, from 1,
+    /// whether or not it ran: the `source` of a [`Place`] in it.
+    pub fn source(&self) -> u32 {
+        self.m.source
+    }
+
+    /// Where a string or a number of the last result was written: the
+    /// one at `path`, a position in each list, vector or map on the way to
+    /// it, as they are in the [`Data`] (in a map, the value of that entry).
+    /// `&[]` is the result itself.
+    ///
+    /// A value keeps its place through `define`, `let`, calls and lists.
+    /// `None` for one that was computed, that the host passed in, or that
+    /// `eval-in` read; for a key of a map; and for anything else that isn't
+    /// a string or a number. Places count the first 16 million sources, and
+    /// the first 16 MiB of each.
+    pub fn place(&self, path: &[usize]) -> Option<Place> {
+        let mut v = self.m.result;
+        for i in path {
+            v = self.child(v, *i)?;
+        }
+        self.m.at(v).place()
+    }
+
+    /// Item `i` of a list or a vector, or the value of entry `i` of a map.
+    fn child(&self, mut v: Value, i: usize) -> Option<Value> {
+        let get = |v| match v {
+            Value::Obj(h) => self.m.heap.get(h),
+            _ => None,
+        };
+        match get(v)? {
+            Obj::Vector(xs) => xs.get(i).copied(),
+            Obj::Map(map) => {
+                let mut entries: Vec<(&Key, &Value)> = map.iter().collect();
+                entries.sort_by_key(|(k, _)| *k);
+                entries.get(i).map(|(_, v)| **v)
+            }
+            Obj::Pair(..) => {
+                for _ in 0..i {
+                    let Obj::Pair(_, rest) = get(v)? else {
+                        return None;
+                    };
+                    v = *rest;
+                }
+                match get(v)? {
+                    Obj::Pair(first, _) => Some(*first),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Where the string or number that the last call's error is about was
+    /// written: the argument a procedure refused, the first such value
+    /// given to `error`, or the one given to `raise`. `None` if the call
+    /// didn't raise an error, or if its value has no place.
+    pub fn error_place(&self) -> Option<Place> {
+        self.m.error_at.place()
+    }
+
     /// Calls a global procedure, as the host would to run a command.
     pub fn call(&mut self, function: &str, args: &[Data]) -> Result<Data, Error> {
         self.begin()?;
@@ -307,6 +369,8 @@ impl Package {
     }
 
     fn begin(&mut self) -> Result<(), Error> {
+        self.m.result = Value::Nil;
+        self.m.error_at = At::NOWHERE;
         if self.m.stop.load(Ordering::SeqCst) {
             return Err(Error::Interrupted);
         }
@@ -400,7 +464,9 @@ impl Package {
     }
 
     fn out(&mut self, v: Value) -> Result<Data, Error> {
-        data_out(&mut self.m, self.id, v, 0)
+        let data = data_out(&mut self.m, self.id, v, 0)?;
+        self.m.result = v;
+        Ok(data)
     }
 
     fn data_in(&mut self, args: &[Data]) -> Result<Vec<Value>, Error> {
@@ -417,10 +483,10 @@ impl Package {
             Data::Unspecified => Value::Unspecified,
             Data::Nil => Value::Nil,
             Data::Bool(b) => Value::Bool(*b),
-            Data::Int(n) => Value::Int(*n),
-            Data::Ratio(r) => Value::Obj(self.m.heap.ratio(*r)?),
+            Data::Int(n) => Value::int(*n),
+            Data::Ratio(r) => Value::Obj(self.m.heap.ratio(*r, At::NOWHERE)?),
             Data::Sym(s) => Value::Sym(self.m.heap.intern(s)?),
-            Data::Str(s) => Value::Obj(self.m.heap.string(s.as_str())?),
+            Data::Str(s) => Value::Obj(self.m.heap.string(s.as_str(), At::NOWHERE)?),
             Data::List(items) => {
                 let values = items
                     .iter()
@@ -524,13 +590,13 @@ fn data_out(m: &mut Machine, package: u64, v: Value, depth: usize) -> Result<Dat
         Value::Unspecified => return Ok(Data::Unspecified),
         Value::Nil => return Ok(Data::Nil),
         Value::Bool(b) => return Ok(Data::Bool(b)),
-        Value::Int(n) => return Ok(Data::Int(n)),
+        Value::Int(n, _) => return Ok(Data::Int(n)),
         Value::Sym(s) => return Ok(Data::Sym(m.heap.name(s).to_string())),
         Value::Cap(local) => return Ok(Data::Cap(CapRef { package, local })),
         Value::Builtin(_) => Shape::Procedure,
         Value::Obj(h) => match m.heap.get(h) {
-            Some(Obj::Ratio(r)) => return Ok(Data::Ratio(*r)),
-            Some(Obj::Str(s)) => Shape::Str(s.to_string()),
+            Some(Obj::Ratio(r, _)) => return Ok(Data::Ratio(*r)),
+            Some(Obj::Str(s, _)) => Shape::Str(s.to_string()),
             Some(Obj::Pair(..)) => Shape::List,
             Some(Obj::Vector(xs)) => Shape::Vector(xs.clone()),
             Some(Obj::Map(map)) => {

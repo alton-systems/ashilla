@@ -120,6 +120,16 @@ A number is an integer or an exact rational, and nothing is ever rounded:
 A rational takes 64 bytes of the package's memory, where an integer takes
 none of its own, and arithmetic on it burns more fuel.
 
+### Where a value was written
+
+A string or a number read from source remembers where, for the program that
+embeds Ashilla: an editor can go from a value to its text, and point at the
+one an error is about. Code can't see it, and it changes nothing: two equal
+values are equal wherever they were written. Passing a value on keeps its
+place; computing one, even an equal one, gives a value with none. The
+[README](../README.md#where-a-value-was-written) has the functions a host
+calls.
+
 ## Special forms
 
 `quote` (and `'x`), `if`, `define`, `set!`, `lambda`, `let`, named

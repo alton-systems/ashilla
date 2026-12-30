@@ -1,0 +1,6 @@
+;; SPDX-License-Identifier: MPL-2.0
+(define groove "x . o .")
+(define-syntax twice (syntax-rules () ((_ e) (list e e 0.50))))
+(define (keep v) (map-set! state 'kept v) v)
+(list (twice groove) (keep 007) (vector (car '("é\n" -1/2)) (+ 1 2)) state
+      (try (string-length 5) (lambda (e) e)))

@@ -8,7 +8,7 @@
 
 use std::sync::LazyLock;
 
-use ashilla::Data;
+use ashilla::{Data, Package, Place};
 
 /// Where the choices come from.
 pub enum Gen<'a> {
@@ -148,6 +148,64 @@ pub fn numbers_are_reduced(d: &Data) -> bool {
             .iter()
             .all(|(k, v)| numbers_are_reduced(k) && numbers_are_reduced(v)),
         _ => true,
+    }
+}
+
+/// Panics unless every place the package gives, in its last result (`value`)
+/// or for its last error, is that of the literal: the text there, read
+/// again by `reader`, a package of its own, is the same value. `sources` are
+/// the ones given to the package, in order. How many places there were.
+pub fn places_are_right(
+    p: &Package,
+    value: Option<&Data>,
+    sources: &[String],
+    reader: &mut Package,
+) -> usize {
+    let mut places: Vec<(Place, Option<&Data>)> =
+        p.error_place().map(|a| (a, None)).into_iter().collect();
+    if let Some(value) = value {
+        // Enough of a large result: finding one takes a walk of its list.
+        let mut left = 200;
+        gather(p, value, &mut Vec::new(), &mut left, &mut places);
+    }
+    for (place, value) in &places {
+        let text = &sources[place.source as usize - 1][place.start..place.end];
+        let read = reader.run(text).unwrap_or_else(|e| panic!("{text:?}: {e}"));
+        assert!(
+            matches!(read, Data::Int(_) | Data::Ratio(_) | Data::Str(_)),
+            "{text:?}"
+        );
+        assert!(
+            value.is_none_or(|v| *v == read),
+            "{text:?} is not {value:?}"
+        );
+    }
+    places.len()
+}
+
+fn gather<'a>(
+    p: &Package,
+    value: &'a Data,
+    path: &mut Vec<usize>,
+    left: &mut usize,
+    out: &mut Vec<(Place, Option<&'a Data>)>,
+) {
+    if *left == 0 {
+        return;
+    }
+    *left -= 1;
+    if let Some(place) = p.place(path) {
+        out.push((place, Some(value)));
+    }
+    let inside: Vec<&Data> = match value {
+        Data::List(xs) | Data::Vector(xs) => xs.iter().take(*left).collect(),
+        Data::Map(entries) => entries.iter().take(*left).map(|(_, v)| v).collect(),
+        _ => return,
+    };
+    for (i, x) in inside.into_iter().enumerate() {
+        path.push(i);
+        gather(p, x, path, left, out);
+        path.pop();
     }
 }
 

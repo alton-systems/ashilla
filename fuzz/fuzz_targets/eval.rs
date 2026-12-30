@@ -2,8 +2,9 @@
 
 //! Any source read, compiled and run in a fresh package with small
 //! budgets: it returns a value or an error, never panics, never reports
-//! an internal error, never gives a rational that isn't in lowest terms, never goes over its memory budget, and the engine
-//! keeps working afterwards.
+//! an internal error, never gives a rational that isn't in lowest
+//! terms, never says that a value was written where it wasn't, never goes
+//! over its memory budget, and the engine keeps working afterwards.
 //!
 //! An input that is text is the source. One that isn't is a list of
 //! choices for the generator of `tests/fuzz_smoke.rs`, which makes a few
@@ -26,7 +27,9 @@ use libfuzzer_sys::fuzz_target;
 
 #[path = "../../tests/generate/mod.rs"]
 mod generate;
-use generate::{Gen, buffer_call, form, numbers_are_reduced};
+use generate::{Gen, buffer_call, form, numbers_are_reduced, places_are_right};
+
+const SETUP: &str = "(define buf (map-ref caps 'buffer)) (define own (map-ref caps 'own))";
 
 const LIMITS: Limits = Limits {
     memory: 1 << 20,
@@ -57,7 +60,7 @@ fuzz_target!(|data: &[u8]| {
         "fuzz",
         &[Effect::BufferEdit, Effect::BufferOpen],
         vec![("buffer", host.buffer_cap(id)), ("own", host.open_cap())],
-        "(define buf (map-ref caps 'buffer)) (define own (map-ref caps 'own))",
+        SETUP,
         &host,
         LIMITS,
     )
@@ -67,8 +70,12 @@ fuzz_target!(|data: &[u8]| {
     let chunks = chunks(data, &names);
     // One input's budget, however many chunks it is.
     p.set_fuel(LIMITS.fuel / chunks.len() as u64);
+    let mut reader = Package::load("reader", &[], "", &host).unwrap();
+    let mut sources = vec![SETUP.to_string()];
     for source in chunks {
         let result = p.run(&source);
+        sources.push(source);
+        places_are_right(&p, result.as_ref().ok(), &sources, &mut reader);
         assert!(!matches!(result, Err(Error::Internal(_))), "{result:?}");
         if let Ok(value) = &result {
             assert!(numbers_are_reduced(value), "{value}");

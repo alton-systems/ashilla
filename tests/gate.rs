@@ -96,7 +96,7 @@ fn going_through_the_gate_compiles() {
     use crate::heap::OutOfMemory;
     fn through_the_gate(m: &mut Machine) -> Result<(), OutOfMemory> {
         let s = m.heap.intern("x")?;
-        let text = m.heap.string("x")?;
+        let text = m.heap.string("x", At::NOWHERE)?;
         let list = m.heap.pair(Value::Sym(s), Value::Obj(text))?;
         let map = m.heap.map()?;
         m.heap.map_set(map, Key::Num(Num::Int(1)), Value::Obj(list))?;
@@ -311,7 +311,7 @@ fn going_through_the_gate_with_working_memory_compiles() {
     fn through_the_gate(m: &mut Machine) -> Result<(), OutOfMemory> {
         let mut b = m.heap.buf();
         b.push(Value::Nil)?;
-        b.extend_from_slice(&[Value::Int(1)])?;
+        b.extend_from_slice(&[Value::int(1)])?;
         let mut t = m.heap.text();
         t.push_str("x")?;
         let _ = m.heap.string_from(t)?;

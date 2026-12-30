@@ -608,7 +608,8 @@ AST about 63,000 lines plus mlua's 24,000. A production version of
 ours would grow, but more slowly than it might seem, since the
 language is meant to stay small. It would need:
 
-- source positions in errors;
+- source positions in errors (since 2026-12-30, that of the string or
+  number an error is about; not of the call);
 - floats, if packages need them;
 - more string functions;
 - the performance work above;
