@@ -1,0 +1,5 @@
+;; SPDX-License-Identifier: MPL-2.0
+; Calls of constructors by a macro, by the base library and by a handler.
+(define-syntax twice (syntax-rules () ((_ x) (made-of-two x (made-of-one x)))))
+(define seen (list (twice (made-of-any)) (map made-of-one (list 1 2))))
+(cons (try (raise 1) made-of-one) seen)

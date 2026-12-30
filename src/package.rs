@@ -68,6 +68,19 @@ pub struct Made {
     pub serial: u64,
 }
 
+/// A call of a constructor in the last run, whatever became of the value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Making<'a> {
+    /// The constructor's name.
+    pub name: &'a str,
+    /// The value's number, as in [`Made::serial`].
+    pub serial: u64,
+    /// Where the call was written, parentheses included. For one that a macro
+    /// made, that is the macro's use; for one that `map`, `apply` or
+    /// `eval-in` made, the call of that. `None` if the host called it.
+    pub place: Option<Place>,
+}
+
 impl Data {
     pub fn as_str(&self) -> Option<&str> {
         match self {
@@ -380,6 +393,20 @@ impl Package {
         }
     }
 
+    /// What the constructors made in the last `run`, `reload` or call, in
+    /// order, whether or not it is in the result; if that failed, what they
+    /// had made by then. The package keeps this record, charged, until the
+    /// host calls it again: 16 bytes for each, kept or not.
+    pub fn made(&self) -> impl ExactSizeIterator<Item = Making<'_>> {
+        let first = self.m.first_made();
+        let making = self.m.making.iter().enumerate();
+        making.map(move |(i, (constructor, at))| Making {
+            name: self.m.constructor_name(*constructor),
+            serial: first + i as u64,
+            place: at.place(),
+        })
+    }
+
     /// Where the string or number that the last call's error is about was
     /// written: the argument a procedure refused, the first such value
     /// given to `error`, or the one given to `raise`. `None` if the call
@@ -421,6 +448,8 @@ impl Package {
     fn begin(&mut self) -> Result<(), Error> {
         self.m.result = Value::Nil;
         self.m.error_at = At::NOWHERE;
+        self.m.making.clear();
+        self.m.making.shrink(0);
         if self.m.stop.load(Ordering::SeqCst) {
             return Err(Error::Interrupted);
         }
@@ -778,7 +807,7 @@ impl Copy<'_> {
             }) => {
                 let (constructor, serial, n) = (*constructor, *serial, args.len());
                 self.grow(1, size_of::<Made>())?;
-                let name = self.m.constructor_name(constructor);
+                let name = self.m.constructor_name(constructor).clone();
                 let name = self.text(&name)?;
                 let mut items = self.items(n)?;
                 for i in 0..n {

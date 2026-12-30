@@ -146,6 +146,11 @@ fn working_memory_stays_within_twice_the_budget() {
             String::new(),
             "(make-vector 60000 (made))",
         ),
+        (
+            "a constructor called for ever, and nothing kept",
+            String::new(),
+            "(let loop () (made) (loop))",
+        ),
         ("a constructor of many arguments", big_list.into(), "(apply made l)"),
         (
             "a short text many times, copied for the host",

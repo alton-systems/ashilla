@@ -298,6 +298,9 @@ fn made_values_are_collected() {
     let (objects, used) = (p.objects(), p.memory_used());
     p.run("(let loop ((i 0)) (when (< i 100000) (let ((v (make-vector 1 0))) (vector-set! v 0 (bars v))) (loop (+ i 1))))")
         .unwrap();
+    // The record of the calls is there until the next one.
+    assert!(p.memory_used() > used + 100_000 * 16);
+    p.run("0").unwrap();
     p.collect_garbage();
     assert_eq!(p.objects(), objects);
     assert!(p.memory_used() < used + 4096);
@@ -322,7 +325,7 @@ fn a_call_is_charged_for_its_arguments() {
     assert_eq!(p.run("(begin (apply bars l) 0)"), Ok(Data::Int(0)));
     p.set_fuel(DEFAULT_LIMITS.fuel);
     let dropped = "(let loop () (bars 0 0) (loop))";
-    p.set_fuel(3_000_000);
+    p.set_fuel(500_000);
     assert_eq!(p.run(dropped), Err(Error::OutOfFuel));
     // Each holds the one before, and nothing can catch the end of it.
     let kept = "(let loop ((v 0)) (loop (try (bars v v) (lambda (e) 0))))";
@@ -351,5 +354,157 @@ fn places_go_through_a_made_value() {
     // The value itself has none, nor what was computed, nor what isn't there.
     for path in [&[1][..], &[1, 0], &[1, 1, 0], &[1, 7], &[1, 0, 0, 0]] {
         assert_eq!(at(path), None, "{path:?}");
+    }
+}
+
+// --- The calls of a run ---------------------------------------------------------
+
+/// The calls in the last run: what each made, and the text at its place.
+fn calls<'a>(p: &Package, src: &'a str) -> Vec<(String, Option<&'a str>)> {
+    p.made()
+        .map(|m| {
+            let at = m.place.map(|at| {
+                assert_eq!(at.source, p.source(), "{src}");
+                &src[at.start..at.end]
+            });
+            (m.name.to_string(), at)
+        })
+        .collect()
+}
+
+#[test]
+fn every_call_of_a_run_is_told_with_its_place() {
+    let mut p = package();
+    for (src, want) in [
+        // Kept, dropped, inside another, and in tail position.
+        (
+            "(times 1 2) (bars (rest) 1)",
+            &["(times 1 2)", "(rest)", "(bars (rest) 1)"][..],
+        ),
+        ("(define v (rest)) [rest 1]", &["(rest)", "[rest 1]"]),
+        // Where the call is written, not where its function is called.
+        (
+            "(define (f x) (times 2 x)) (f 1) (f 2)",
+            &["(times 2 x)", "(times 2 x)"],
+        ),
+        (
+            "(let loop ((i 0)) (when (< i 2) (rest i) (loop (+ i 1))))",
+            &["(rest i)", "(rest i)"],
+        ),
+        ("(map (lambda (x) (bars x)) '(1))", &["(bars x)"]),
+        // A call by the base library is where that was called.
+        ("(map bars '(1 2))", &["(map bars '(1 2))"; 2]),
+        ("(length (map bars '(1)))", &["(map bars '(1))"]),
+        ("(for-each bars '(1)) 0", &["(for-each bars '(1))"]),
+        ("(apply bars '(1 2))", &["(apply bars '(1 2))"]),
+        (
+            "(map (lambda (l) (apply bars l)) '((1)))",
+            &["(apply bars l)"],
+        ),
+        (
+            "(eval-in (list (cons 'b bars)) \"(define (f) (b 1)) (+ 0 1) (f)\")",
+            &["(eval-in (list (cons 'b bars)) \"(define (f) (b 1)) (+ 0 1) (f)\")"],
+        ),
+        ("(list 1 (try (raise 1) bars))", &["(try (raise 1) bars)"]),
+        // Under another name.
+        ("(define / bars) (/ 1 2)", &["(/ 1 2)"]),
+        ("(define * bars) (* 1 2)", &["(* 1 2)"]),
+        ("((if #t bars times) 1)", &["((if #t bars times) 1)"]),
+        // One that is refused makes nothing.
+        ("(try (times 1) (lambda (e) e)) (car '(1))", &[]),
+    ] {
+        p.reload(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+        let found: Vec<_> = calls(&p, src).into_iter().map(|(_, at)| at).collect();
+        let want: Vec<_> = want.iter().map(|at| Some(*at)).collect();
+        assert_eq!(found, want, "{src}");
+    }
+}
+
+/// What a macro's template makes is at the macro's use, the outermost if one
+/// uses another; what was given to the macro is where it was written.
+#[test]
+fn a_call_a_macro_makes_is_at_the_use_of_the_macro() {
+    let mut p = package();
+    p.run(
+        "(define-syntax twice (syntax-rules () ((_ x) (bars (times 2 x)))))
+         (define-syntax four (syntax-rules () ((_ x) (twice (times 2 x)))))
+         (define-syntax call (syntax-rules () ((_ f . args) (f . args))))
+         (define-syntax each (syntax-rules () ((_ (x ...)) (list (rest x) ...))))
+         (define-syntax fun (syntax-rules () ((_ name) (define (name) (rest)))))",
+    )
+    .unwrap();
+    for (src, want) in [
+        (
+            "(twice (rest))",
+            &["(rest)", "(twice (rest))", "(twice (rest))"][..],
+        ),
+        ("(four 1)", &["(four 1)"; 3]),
+        ("(call bars 1 2)", &["(call bars 1 2)"]),
+        ("(call bars (rest))", &["(rest)", "(call bars (rest))"]),
+        ("(length (each (1 2)))", &["(each (1 2))"; 2]),
+        ("(fun f) (f)", &["(fun f)"]),
+    ] {
+        p.run(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+        let found: Vec<_> = calls(&p, src).into_iter().map(|(_, at)| at).collect();
+        let want: Vec<_> = want.iter().map(|at| Some(*at)).collect();
+        assert_eq!(found, want, "{src}");
+    }
+}
+
+#[test]
+fn the_calls_are_those_of_the_last_run() {
+    let mut p = package();
+    let first = "(define (f) (rest)) (times 1 2) (times 3 4)";
+    p.run(first).unwrap();
+    let serials = |p: &Package| p.made().map(|m| m.serial).collect::<Vec<_>>();
+    assert_eq!(serials(&p), [1, 2]);
+    // The numbers are those in the result, and go on from run to run.
+    let v = made(p.run("(rest) (car (list (bars 1) (rest)))").unwrap());
+    assert_eq!(serials(&p), [3, 4, 5]);
+    assert_eq!(v.serial, 4);
+    assert_eq!(p.made().len(), 3);
+    // A call in a function is in the source that defined it.
+    p.call("f", &[]).unwrap();
+    let place = p.made().next().unwrap().place.unwrap();
+    assert_eq!(place.source, 1);
+    assert_eq!(&first[place.start..place.end], "(rest)");
+    // The host's own has none.
+    p.call("bars", &[Data::Int(1)]).unwrap();
+    assert_eq!(p.made().next().unwrap().place, None);
+    // A run that fails tells what it made before.
+    p.run("(rest) (times 1 2) (car 1)").unwrap_err();
+    assert_eq!(calls(&p, "(rest) (times 1 2) (car 1)").len(), 2);
+    p.run("1").unwrap();
+    assert_eq!(p.made().len(), 0);
+}
+
+/// The record is charged before it grows: a program that makes values for
+/// ever, and keeps none, ends at the limit and not past it.
+#[test]
+fn making_many_is_refused_at_the_limit() {
+    let host = Host::new(std::env::temp_dir());
+    let limits = Limits {
+        memory: 2 << 20,
+        ..DEFAULT_LIMITS
+    };
+    let mut p = Package::new("many", &[], &host, limits).unwrap();
+    p.constructor("rest", ..).unwrap();
+    p.collect_garbage();
+    let before = p.memory_used();
+    for src in [
+        "(let loop () (rest) (loop))",
+        "(let loop () (try (rest) (lambda (e) 0)) (loop))",
+        "(define (f x) (rest) (f x)) (f 0)",
+    ] {
+        assert_eq!(p.run(src), Err(Error::OutOfMemory), "{src}");
+        assert!(p.memory_used() <= limits.memory);
+        // Most of the budget was the record, 16 bytes for each.
+        let made = p.made().len();
+        assert!(made * 16 > limits.memory / 4, "{made}");
+        assert!(made * 16 <= limits.memory, "{made}");
+        // It is given back at the next call.
+        assert_eq!(p.run("1"), Ok(Data::Int(1)));
+        p.collect_garbage();
+        assert!(p.memory_used() < before + (64 << 10));
     }
 }

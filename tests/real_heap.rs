@@ -73,7 +73,7 @@ fn the_live_heap_stays_within_twice_what_is_charged() {
          (loop (+ i 1) (cons (eval-in '() \"(lambda () '({}))\") l)))",
         "\\\"ab\\\" 7 1/3 ".repeat(300)
     );
-    let rows: [(&str, &str); 13] = [
+    let rows: [(&str, &str); 14] = [
         (
             "pairs",
             "(let loop ((l '())) (map-set! state 'l l) (loop (cons 1 l)))",
@@ -107,6 +107,10 @@ fn the_live_heap_stays_within_twice_what_is_charged() {
             "values of a constructor, of nothing and of many",
             "(let loop ((l '())) (map-set! state 'l l) \
              (loop (cons (made-of-any) (cons (made-of-any 1 2 3 4 5 6 7 8) l))))",
+        ),
+        (
+            "the record of a constructor's calls, whose values are gone",
+            "(let loop () (made-of-any) (loop))",
         ),
         (
             "map entries",

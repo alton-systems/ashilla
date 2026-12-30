@@ -13,8 +13,9 @@ use ashilla::{Data, Effect, Error, Event, Host, Limits, Package, check_selection
 
 mod generate;
 use generate::{
-    Gen, add_constructors, buffer_call, builtins, constructor_call, copy_is_within_its_charge,
-    form, made_values_stay_apart, number, numbers_are_reduced, pick, places_are_right, shared,
+    Gen, add_constructors, buffer_call, builtins, constructor_call, constructor_calls_are_right,
+    copy_is_within_its_charge, form, made_values_stay_apart, number, numbers_are_reduced, pick,
+    places_are_right, shared,
 };
 
 /// The words that aren't functions of the base library.
@@ -75,6 +76,8 @@ struct Outcomes {
     rationals: usize,
     /// How many values of constructors were in them.
     made: usize,
+    /// How many calls of constructors had a place.
+    calls: usize,
     /// How many places of results, and of errors, were checked.
     places: usize,
     error_places: usize,
@@ -110,6 +113,7 @@ fn run_one(p: &mut Package, src: &str, sources: &mut Sources, seen: &mut Outcome
         p.run(src)
     }));
     if let Ok(result) = &r {
+        seen.calls += constructor_calls_are_right(p, result.as_ref().ok(), &sources.given);
         let places = places_are_right(p, result.as_ref().ok(), &sources.given, &mut sources.reader);
         match result {
             Ok(_) => seen.places += places,
@@ -189,6 +193,7 @@ fn generated_source_never_panics() {
         seen.ok > cases / 50
             && seen.rationals > 0
             && seen.made > cases / 100
+            && seen.calls > cases / 20
             && seen.places > cases / 100
             && seen.error_places > cases / 300
             && seen.raised > cases / 20

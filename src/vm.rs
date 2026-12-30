@@ -140,6 +140,9 @@ struct Frame {
     pc: usize,
     base: usize,
     closure: Handle,
+    /// Where the call that made it was written, for code whose own calls
+    /// have no place.
+    from: At,
 }
 
 struct TryRec {
@@ -168,6 +171,9 @@ pub(crate) struct Machine {
     constructors: Buf<Constructor>,
     /// How many values the constructors have made.
     made: u64,
+    /// The last of them, made since the host last called: the constructor
+    /// and where the call was written.
+    pub(crate) making: Buf<(u32, At)>,
     pub(crate) globals: Buf<Option<Value>>,
     pub(crate) macros: HashMap<Sym, Rc<Rules>>,
     /// The version being replaced while a new one loads.
@@ -219,6 +225,7 @@ impl Machine {
             globals: heap.buf(),
             constructors: heap.buf(),
             made: 0,
+            making: heap.buf(),
             stack: heap.buf(),
             open: heap.buf(),
             tries: heap.buf(),
@@ -774,6 +781,11 @@ impl Machine {
         if proto.rest {
             self.stack.push(rest)?;
         }
+        let from = if proto.placed {
+            At::NOWHERE
+        } else {
+            self.call_place()
+        };
         let window = proto.frame_size;
         self.stack.resize(at + 1 + window, Value::Unspecified)?;
         let frame = Frame {
@@ -781,12 +793,26 @@ impl Machine {
             pc: 0,
             base: at + 1,
             closure,
+            from,
         };
         match self.frames.last_mut() {
             Some(top) if tail => *top = frame,
             _ => self.frames.push(&mut self.heap, frame)?,
         }
         Ok(true)
+    }
+
+    /// Where the call the current frame is making was written. If its code
+    /// has no places, where that code was called.
+    fn call_place(&self) -> At {
+        let Some(f) = self.frames.last() else {
+            return At::NOWHERE;
+        };
+        let calls = &f.proto.calls;
+        match calls.binary_search_by_key(&(f.pc as u32).wrapping_sub(1), |(pc, _)| *pc) {
+            Ok(i) => calls[i].1,
+            Err(_) => f.from,
+        }
     }
 
     /// Makes room on the value stack for `more` values, collecting
@@ -943,9 +969,14 @@ impl Machine {
             )));
         }
         self.burn(n as u64)?;
+        if self.making.reserve(1).is_err() {
+            self.collect();
+            self.making.reserve(1)?;
+        }
         self.ensure(HEADER + SLOT * n)?;
+        let made = self.heap.made(id, self.made + 1, &self.stack[fpos + 1..])?;
         self.made += 1;
-        let made = self.heap.made(id, self.made, &self.stack[fpos + 1..])?;
+        self.making.push((id, self.call_place()))?;
         self.give(Value::Obj(made), fpos, tail)
     }
 
@@ -985,11 +1016,13 @@ impl Machine {
     }
 
     /// The name of constructor `id`.
-    pub(crate) fn constructor_name(&self, id: u32) -> Rc<str> {
-        match self.constructors.get(id as usize) {
-            Some(c) => c.name.clone(),
-            None => "?".into(),
-        }
+    pub(crate) fn constructor_name(&self, id: u32) -> &Rc<str> {
+        &self.constructors[id as usize].name
+    }
+
+    /// The number of the first value in `making`.
+    pub(crate) fn first_made(&self) -> u64 {
+        self.made - self.making.len() as u64 + 1
     }
 
     fn local(&self, base: usize, i: u16) -> Result<Value, Fault> {
@@ -1123,7 +1156,7 @@ impl Machine {
             }
             Value::Constructor(id) => {
                 out.push_str("#<procedure ");
-                out.push_str(&self.constructor_name(id));
+                out.push_str(self.constructor_name(id));
                 out.push('>');
             }
             Value::Cap(_) => out.push_str("#<capability>"),
@@ -1197,7 +1230,7 @@ impl Machine {
                 }
                 Some(Obj::Made { constructor, .. }) => {
                     out.push_str("#<");
-                    out.push_str(&self.constructor_name(*constructor));
+                    out.push_str(self.constructor_name(*constructor));
                     out.push('>');
                 }
                 Some(Obj::Map(m)) => out.push_str(&format!("#<map of {}>", m.len())),

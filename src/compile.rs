@@ -30,6 +30,7 @@ use std::sync::atomic::AtomicBool;
 
 use crate::expand::{Budget, Rules};
 use crate::heap::{Buf, Charge, Heap, OutOfMemory};
+use crate::place::At;
 use crate::reader::{Datum, MAX_DEPTH, Sym, make_list};
 use crate::value::Value;
 
@@ -141,6 +142,11 @@ pub(crate) struct Proto {
     pub(crate) protos: Buf<Rc<Proto>>,
     /// What a closure of this function captures, by upvalue index.
     pub(crate) captures: Buf<Capture>,
+    /// Where each call was written, by the position of its instruction.
+    pub(crate) calls: Buf<(u32, At)>,
+    /// Whether it is the package's source, whose calls have places, and not
+    /// the prelude's or `eval-in`'s.
+    pub(crate) placed: bool,
     _charge: Charge,
 }
 
@@ -283,6 +289,7 @@ struct Emit {
     consts: Buf<Value>,
     quotes: Buf<Datum>,
     protos: Buf<Rc<Proto>>,
+    calls: Buf<(u32, At)>,
 }
 
 impl Emit {
@@ -292,7 +299,16 @@ impl Emit {
             consts: heap.buf(),
             quotes: heap.buf(),
             protos: heap.buf(),
+            calls: heap.buf(),
         }
+    }
+
+    /// Emits `op`, which makes a call written at `at`.
+    fn call(&mut self, op: Op, at: At) -> CResult {
+        if at.place().is_some() {
+            self.calls.push((self.here(), at))?;
+        }
+        self.op(op)
     }
 
     fn op(&mut self, op: Op) -> CResult {
@@ -371,6 +387,9 @@ pub(crate) struct Compiler<'m> {
     /// The functions being compiled, outermost (the chunk) first.
     fns: Vec<Func>,
     depth: usize,
+    /// Where the innermost list around what is being compiled was written.
+    /// What a macro made has no place of its own, so it is the macro's use.
+    at: At,
 }
 
 type CResult<T = ()> = Result<T, CErr>;
@@ -398,6 +417,7 @@ impl<'m> Compiler<'m> {
             stop,
             fns: Vec::new(),
             depth: 0,
+            at: At::NOWHERE,
         }
     }
 
@@ -560,6 +580,8 @@ impl<'m> Compiler<'m> {
             quotes: e.quotes,
             protos: e.protos,
             captures: f.captures,
+            calls: e.calls,
+            placed: self.mode == Mode::Module,
         }))
     }
 
@@ -621,7 +643,12 @@ impl<'m> Compiler<'m> {
             return Err(msg(format!("expression nested more than {MAX_DEPTH} deep")));
         }
         self.depth += 1;
+        let around = self.at;
+        if let Datum::List(items, _) = d {
+            self.at = items.at().or(around);
+        }
         let r = self.expr_inner(d, tail, top, e);
+        self.at = around;
         self.depth -= 1;
         r
     }
@@ -841,7 +868,8 @@ impl<'m> Compiler<'m> {
                 self.expr(handler, false, false, e)?;
                 let start = e.jump(Op::TryStart(0))?;
                 self.expr(body, false, false, e)?;
-                e.op(Op::TryEnd)?;
+                // The handler is called as if from here.
+                e.call(Op::TryEnd, self.at)?;
                 e.patch(start, e.here());
             }
         }
@@ -855,7 +883,11 @@ impl<'m> Compiler<'m> {
                 Datum::List(head, tail) => {
                     let mut items = c.heap.buf();
                     items.extend_from_slice(&head[1..])?;
-                    let params = make_list(items, tail.as_deref().cloned().unwrap_or(Datum::Nil))?;
+                    let params = make_list(
+                        items,
+                        tail.as_deref().cloned().unwrap_or(Datum::Nil),
+                        At::NOWHERE,
+                    )?;
                     let label = c.heap.name_rc(c.heap.root(name));
                     let p = c.lambda(&params, &args[1..], label)?;
                     e.closure(p)?;
@@ -1097,18 +1129,18 @@ impl<'m> Compiler<'m> {
             let slot = self.slots.get_or_add(g);
             self.expr(&items[1], false, false, e)?;
             self.expr(&items[2], false, false, e)?;
-            e.op(Op::Prim(p, slot, tail))?;
+            e.call(Op::Prim(p, slot, tail), self.at)?;
             return Ok(());
         }
         for item in items {
             self.expr(item, false, false, e)?;
         }
-        e.op(if tail {
+        let op = if tail {
             Op::TailCall(argc as u16)
         } else {
             Op::Call(argc as u16)
-        })?;
-        Ok(())
+        };
+        e.call(op, self.at)
     }
 }
 

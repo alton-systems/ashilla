@@ -3,7 +3,7 @@
 //! Any source read, compiled and run in a fresh package with small
 //! budgets: it returns a value or an error, never panics, never reports
 //! an internal error, never gives a rational that isn't in lowest
-//! terms, never says that a value was written where it wasn't, never goes
+//! terms, never says that a value or a call was written where it wasn't, never goes
 //! over its memory budget, never hands the host a copy larger than what was
 //! left of it, never lets what a constructor made into another package, and
 //! the engine keeps working afterwards.
@@ -30,8 +30,9 @@ use libfuzzer_sys::fuzz_target;
 #[path = "../../tests/generate/mod.rs"]
 mod generate;
 use generate::{
-    Gen, add_constructors, buffer_call, constructor_call, copy_is_within_its_charge, form,
-    made_values_stay_apart, numbers_are_reduced, places_are_right, shared,
+    Gen, add_constructors, buffer_call, constructor_call, constructor_calls_are_right,
+    copy_is_within_its_charge, form, made_values_stay_apart, numbers_are_reduced, places_are_right,
+    shared,
 };
 
 const SETUP: &str = "(define buf (map-ref caps 'buffer)) (define own (map-ref caps 'own))";
@@ -83,6 +84,7 @@ fuzz_target!(|data: &[u8]| {
     for source in chunks {
         let result = p.run(&source);
         sources.push(source);
+        constructor_calls_are_right(&p, result.as_ref().ok(), &sources);
         places_are_right(&p, result.as_ref().ok(), &sources, &mut reader);
         assert!(!matches!(result, Err(Error::Internal(_))), "{result:?}");
         if let Ok(value) = &result {

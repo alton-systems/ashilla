@@ -74,6 +74,24 @@ assert!(times.serial < bars.serial);           // one number for each call
 
 Check the arguments yourself: Ashilla checks only how many there are.
 
+`Package::made` lists every such call of the last run, with its number and
+where it was written, so you can point at one that isn't in the result:
+
+```rust
+use ashilla::{DEFAULT_LIMITS, Data, Host, Package};
+
+let mut package = Package::new("score", &[], &Host::new("."), DEFAULT_LIMITS).unwrap();
+package.constructor("track", 1..).unwrap();
+let source = r#"(track "lead") (track "bass")"#;
+let Data::Made(last) = package.run(source).unwrap() else { panic!() };
+let lost = package.made().find(|call| call.serial != last.serial).unwrap();
+let place = lost.place.unwrap();
+assert_eq!(&source[place.start..place.end], r#"(track "lead")"#);
+```
+
+A call that a macro makes is at the macro's use. One that `map` or `apply`
+makes is at the call of that.
+
 ## Where a value was written
 
 A string or a number that was read from source keeps the place it was read
