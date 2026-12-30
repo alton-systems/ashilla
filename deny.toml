@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MPL-2.0
+# Ashilla is MPL-2.0 and has no dependencies. `cargo deny check` fails,
+# here and in CI, if it gains one: taking one is a decision, not a line to
+# add. The fuzz targets, which nobody ships, have fuzz/deny.toml.
+[licenses]
+version = 2
+include-dev = true
+include-build = true
+allow = ["MPL-2.0"]
+
+[bans]
+allow = [{ crate = "ashilla" }]
+
+[advisories]
+ignore = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Fuzz
+
+# Every night, 30 minutes of libFuzzer on the reader and on the evaluator
+# (fuzz/), starting from what earlier nights found interesting. What breaks
+# becomes an issue, with its input as an artifact of the run. A pull
+# request that touches the targets gets one minute of each, and no issue.
+on:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: How long each target runs
+        default: "1800"
+  pull_request:
+    paths:
+      - .github/workflows/fuzz.yml
+      - fuzz/**
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz:
+    # Not in a fork, which would open the issues there.
+    if: github.event_name != 'schedule' || github.repository == 'alton-systems/ashilla'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [reader, eval]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - run: cargo install cargo-fuzz --locked
+      - run: cargo +nightly fuzz build ${{ matrix.target }}
+      - uses: actions/cache@v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: corpus-${{ matrix.target }}-
+      - name: fuzz
+        run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time="$SECONDS_EACH" -timeout=20
+        env:
+          SECONDS_EACH: ${{ github.event_name == 'pull_request' && '60' || inputs.seconds || '1800' }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ${{ matrix.target }}-crash
+          path: fuzz/artifacts
+          if-no-files-found: ignore
+      - name: open an issue, unless one is open
+        if: failure() && github.event_name != 'pull_request'
+        run: |
+          title="The $TARGET fuzz target failed"
+          open=$(gh issue list --state open --json title --jq '.[].title')
+          if ! grep -qxF "$title" <<< "$open"; then
+            gh issue create --title "$title" \
+              --body "The input is an artifact of $RUN. \`cargo +nightly fuzz run $TARGET FILE\` runs it again. Fix it with that input as a test (CLAUDE.md)."
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET: ${{ matrix.target }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

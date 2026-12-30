@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: MPL-2.0
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo fmt --check --manifest-path fuzz/Cargo.toml
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      # The attacks, the limits, the memory accounting against a real
+      # allocator, a short fuzz, and the code in the docs.
+      - run: cargo test --locked
+
+  # The cost bench (docs/report.md, question 3), quick: it checks that the
+  # VM's minimap agrees with Rust's, and prints the numbers.
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo bench --locked --bench cost -- --quick
+
+  # The rust-version of Cargo.toml.
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.96
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked
+
+  # deny.toml: MPL-2.0, and no dependencies at all.
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+      - name: the fuzz targets' licences
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: fuzz/Cargo.toml
+          arguments: --all-features --config fuzz/deny.toml
+          command: check
+          command-arguments: licenses
+
+  spdx:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: every file but the docs says its licence
+        run: |
+          missing=$(git ls-files -- ':!*.md' ':!LICENSE' ':!Cargo.lock' |
+            while read -r file; do
+              head -n 3 "$file" | grep -q 'SPDX-License-Identifier: MPL-2.0' || echo "$file"
+            done)
+          test -z "$missing" || { echo "No SPDX line: $missing"; exit 1; }
+
+  # CONTRIBUTING.md. The checkout is GitHub's test merge: main is its
+  # first parent, the pull request its second.
+  dco:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: every commit is signed off
+        run: |
+          for commit in $(git rev-list --no-merges HEAD^1..HEAD^2); do
+            git log -1 --format=%B "$commit" | grep -q '^Signed-off-by: .* <.*@.*>$' ||
+              { echo "Not signed off: $commit"; exit 1; }
+          done

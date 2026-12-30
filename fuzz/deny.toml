@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MPL-2.0
+# What the fuzz targets may link: MPL-2.0, and licences compatible with
+# it. NCSA is libFuzzer's own. Nobody ships these binaries.
+[licenses]
+version = 2
+unused-allowed-license = "allow"
+allow = ["Apache-2.0", "Apache-2.0 WITH LLVM-exception", "MIT", "MPL-2.0", "NCSA"]
