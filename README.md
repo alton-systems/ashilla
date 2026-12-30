@@ -53,6 +53,31 @@ A program with buffers, files and permissions of its own implements
 `panic = "unwind"` (the default), so that a bug in the VM ends the call and
 not your program.
 
+## Where a value was written
+
+A string or a number that was read from source keeps the place it was read
+from, through `define`, `let`, calls and lists. A program can't see it. The
+host asks for it, by the position of the value in the last result, or for the
+value the last error is about:
+
+```rust
+use ashilla::{Data, Host, Package};
+
+let mut package = Package::load("score", &[], "", &Host::new(".")).unwrap();
+let source = r#"(define groove "x . o .")
+(list 'steps groove (string-append groove " x"))"#;
+package.run(source).unwrap();
+let place = package.place(&[1]).unwrap();     // item 1 of the list
+assert_eq!(&source[place.start..place.end], r#""x . o .""#);
+assert_eq!(package.place(&[2]), None);        // it was computed
+
+let source = r#"(define gain "loud") (+ gain 1)"#;
+package.run(source).unwrap_err();
+let place = package.error_place().unwrap();
+assert_eq!(&source[place.start..place.end], r#""loud""#);
+assert_eq!(place.source, package.source());   // in the last source it was given
+```
+
 ## The REPL
 
 `cargo run --example repl -- FILE.ashl` loads files, then evaluates each

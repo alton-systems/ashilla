@@ -12,7 +12,9 @@ use std::collections::BTreeMap;
 use ashilla::{Data, Effect, Error, Event, Host, Limits, Package, check_selections, read_only};
 
 mod generate;
-use generate::{Gen, buffer_call, builtins, form, number, numbers_are_reduced, pick};
+use generate::{
+    Gen, buffer_call, builtins, form, number, numbers_are_reduced, pick, places_are_right,
+};
 
 /// The words that aren't functions of the base library.
 const TOKENS: &[&str] = &[
@@ -70,6 +72,9 @@ struct Outcomes {
     ok: usize,
     /// How many of those gave a rational.
     rationals: usize,
+    /// How many places of results, and of errors, were checked.
+    places: usize,
+    error_places: usize,
     syntax: usize,
     compile: usize,
     raised: usize,
@@ -77,11 +82,37 @@ struct Outcomes {
     host: usize,
 }
 
-fn run_one(p: &mut Package, src: &str, seen: &mut Outcomes) {
+/// The sources a package was given, and another package to read again what
+/// a place in them points at.
+struct Sources {
+    given: Vec<String>,
+    reader: Package,
+}
+
+impl Sources {
+    /// `first` is what the package was loaded with.
+    fn new(first: &str) -> Sources {
+        let host = Host::new(std::env::temp_dir());
+        Sources {
+            given: vec![first.to_string()],
+            reader: Package::load("reader", &[], "", &host).unwrap(),
+        }
+    }
+}
+
+fn run_one(p: &mut Package, src: &str, sources: &mut Sources, seen: &mut Outcomes) {
+    sources.given.push(src.to_string());
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _ = read_only(src);
         p.run(src)
     }));
+    if let Ok(result) = &r {
+        let places = places_are_right(p, result.as_ref().ok(), &sources.given, &mut sources.reader);
+        match result {
+            Ok(_) => seen.places += places,
+            Err(_) => seen.error_places += places,
+        }
+    }
     match r {
         Err(_) => panic!("panicked on {src:?}"),
         Ok(Ok(value)) => {
@@ -122,6 +153,7 @@ fn generated_source_never_panics() {
         30_000
     };
     let mut seen = Outcomes::default();
+    let mut sources = Sources::new("");
     for _ in 0..cases {
         let n = 1 + g.below(40);
         let src: String = match g.below(4) {
@@ -142,12 +174,17 @@ fn generated_source_never_panics() {
                 .collect::<Vec<_>>()
                 .join(" "),
         };
-        run_one(&mut p, &src, &mut seen);
+        run_one(&mut p, &src, &mut sources, &mut seen);
     }
     println!("{seen:?}");
     // Generated forms reach the compiler and the VM, not only the reader.
     assert!(
-        seen.ok > cases / 50 && seen.rationals > 0 && seen.raised > cases / 20 && seen.limits > 0,
+        seen.ok > cases / 50
+            && seen.rationals > 0
+            && seen.places > cases / 100
+            && seen.error_places > cases / 300
+            && seen.raised > cases / 20
+            && seen.limits > 0,
         "{seen:?}"
     );
     // The generated code may have redefined anything in its module;
@@ -177,6 +214,8 @@ fn generated_buffer_calls_leave_the_buffer_sound() {
         20_000
     };
     let mut seen = Outcomes::default();
+    let setup = "(define buf (map-ref caps 'buffer)) (define own (map-ref caps 'own))";
+    let mut sources = Sources::new(setup);
     // How often each function was performed, and refused by the host.
     let mut used: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for _ in 0..cases {
@@ -196,11 +235,12 @@ fn generated_buffer_calls_leave_the_buffer_sound() {
             "fuzz",
             &[Effect::BufferEdit, Effect::BufferOpen],
             vec![("buffer", host.buffer_cap(id)), ("own", host.open_cap())],
-            "(define buf (map-ref caps 'buffer)) (define own (map-ref caps 'own))",
+            setup,
             &host,
             limits,
         )
         .unwrap();
+        sources.given = vec![setup.to_string()];
         let mut names = p.base_names();
         names.retain(|n| n.starts_with("buffer-"));
         for name in &names {
@@ -210,7 +250,7 @@ fn generated_buffer_calls_leave_the_buffer_sound() {
             let name = &names[g.below(names.len())];
             let src = buffer_call(&mut g, name);
             let before = host.buffer(id);
-            run_one(&mut p, &src, &mut seen);
+            run_one(&mut p, &src, &mut sources, &mut seen);
             let (version, text) = host.buffer(id);
             let case = format!("{src:?}, on {before:?}, from {start:?} {selections:?}");
             assert_eq!(version as usize, host.history(id).len(), "{case}");

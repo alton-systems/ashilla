@@ -15,6 +15,7 @@ don't reopen a decision without discussing it.
 ```
 src/reader.rs, expand.rs, compile.rs   # text to bytecode; macros are templates
 src/vm.rs, heap.rs, value.rs           # the machine, and the gate that charges memory
+src/place.rs       # where a string or a number was written, for the host only
 src/number.rs      # integers and exact rationals: reading, arithmetic, printing
 src/builtins.rs, prelude.ashl          # the base library
 src/host.rs        # every effect: capabilities, revocation, the log, `Effects`

@@ -48,6 +48,7 @@ pub mod locate;
 pub mod minimap;
 mod number;
 mod package;
+mod place;
 mod reader;
 pub mod repl;
 pub mod tail_calls;
@@ -66,11 +67,13 @@ pub use package::{
     transfer,
 };
 
+pub use place::Place;
+
 /// Reads `source` and returns how many top-level forms it has, or the
 /// syntax error. For the reader's fuzz target.
 pub fn read_only(source: &str) -> Result<usize, String> {
     let mut heap = heap::Heap::new(usize::MAX);
-    match reader::read_all(source, &mut heap) {
+    match reader::read_all(source, 0, &mut heap) {
         Ok(forms) => Ok(forms.len()),
         Err(reader::ReadError::Syntax(e)) => Err(e),
         Err(reader::ReadError::OutOfMemory) => Err("out of memory".into()),

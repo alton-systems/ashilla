@@ -32,6 +32,7 @@ use crate::error::Error;
 use crate::heap::{Buf, CAP_BYTES, HEADER, SLOT, SYM_BYTES, Text};
 use crate::host::{CapId, LineAnswer, LineQuery, Reply, Request};
 use crate::number::{Num, Ratio};
+use crate::place::At;
 use crate::reader::{ReadError, read_all};
 use crate::value::{Handle, Key, Obj, Value};
 use crate::vm::{Fault, Machine};
@@ -90,7 +91,13 @@ fn val(v: Value) -> R {
 }
 
 fn fail<T>(text: String) -> Result<T, Fault> {
-    Err(Fault::Error(text))
+    Err(Fault::error(text))
+}
+
+/// The error `text`, about `v`: it happened where `v` was written, if it
+/// was. The place is for the host, and never in the text.
+fn blame<T>(m: &Machine, v: Value, text: String) -> Result<T, Fault> {
+    Err(Fault::Error(text, m.at(v)))
 }
 
 fn want(args: &[Value], n: usize, who: &str) -> Result<(), Fault> {
@@ -117,28 +124,36 @@ fn want_at_least(args: &[Value], n: usize, who: &str) -> Result<(), Fault> {
 
 fn int(m: &Machine, v: Value, who: &str) -> Result<i64, Fault> {
     match v {
-        Value::Int(n) => Ok(n),
-        _ => fail(format!("{who}: expected an integer, got {}", m.brief(v))),
+        Value::Int(n, _) => Ok(n),
+        _ => blame(
+            m,
+            v,
+            format!("{who}: expected an integer, got {}", m.brief(v)),
+        ),
     }
 }
 
 fn index(m: &Machine, v: Value, len: usize, who: &str) -> Result<usize, Fault> {
     let i = int(m, v, who)?;
     if i < 0 || i as u64 >= len as u64 {
-        return fail(format!("{who}: index {i} out of range for length {len}"));
+        return blame(
+            m,
+            v,
+            format!("{who}: index {i} out of range for length {len}"),
+        );
     }
     Ok(i as usize)
 }
 
 fn overflow(who: &str) -> Fault {
-    Fault::Error(format!("{who}: integer overflow"))
+    Fault::error(format!("{who}: integer overflow"))
 }
 
 /// The rational `v` is, if it is one and not an integer.
 fn ratio(m: &Machine, v: Value) -> Option<Ratio> {
     match v {
         Value::Obj(h) => match m.heap.get(h) {
-            Some(Obj::Ratio(r)) => Some(*r),
+            Some(Obj::Ratio(r, _)) => Some(*r),
             _ => None,
         },
         _ => None,
@@ -146,12 +161,16 @@ fn ratio(m: &Machine, v: Value) -> Option<Ratio> {
 }
 
 fn num(m: &Machine, v: Value, who: &str) -> Result<Num, Fault> {
-    if let Value::Int(n) = v {
+    if let Value::Int(n, _) = v {
         return Ok(Num::Int(n));
     }
     match ratio(m, v) {
         Some(r) => Ok(Num::Ratio(r)),
-        None => fail(format!("{who}: expected a number, got {}", m.brief(v))),
+        None => blame(
+            m,
+            v,
+            format!("{who}: expected a number, got {}", m.brief(v)),
+        ),
     }
 }
 
@@ -162,7 +181,7 @@ fn pair(m: &Machine, v: Value, who: &str) -> Result<(Value, Value), Fault> {
     {
         return Ok((*a, *d));
     }
-    fail(format!("{who}: expected a pair, got {}", m.brief(v)))
+    blame(m, v, format!("{who}: expected a pair, got {}", m.brief(v)))
 }
 
 /// The elements of a proper list, one fuel each.
@@ -198,7 +217,7 @@ fn make_list(m: &mut Machine, items: &[Value]) -> Result<Value, Fault> {
 /// `Rc<str>`).
 fn new_string<S: AsRef<str> + Into<Rc<str>>>(m: &mut Machine, s: S) -> R {
     m.ensure(HEADER + s.as_ref().len())?;
-    val(Value::Obj(m.heap.string(s)?))
+    val(Value::Obj(m.heap.string(s, At::NOWHERE)?))
 }
 
 /// A string object of the text built in `text`.
@@ -213,7 +232,11 @@ fn vector_of(m: &Machine, v: Value, who: &str) -> Result<usize, Fault> {
     {
         return Ok(xs.len());
     }
-    fail(format!("{who}: expected a vector, got {}", m.brief(v)))
+    blame(
+        m,
+        v,
+        format!("{who}: expected a vector, got {}", m.brief(v)),
+    )
 }
 
 // --- Numbers ---------------------------------------------------------
@@ -224,7 +247,7 @@ fn fold_ints(m: &mut Machine, args: &[Value], who: &str, start: i64, f: fn(i64, 
     for v in args {
         acc = f(acc, int(m, *v, who)?);
     }
-    val(Value::Int(acc))
+    val(Value::int(acc))
 }
 
 /// What one operation on a rational burns, besides the one of any: its
@@ -244,7 +267,7 @@ fn operate(
     }
     m.burn(RATIO_FUEL)?;
     f(a, b).ok_or_else(|| {
-        Fault::Error(format!(
+        Fault::error(format!(
             "{who}: rational overflow: the numerator or the denominator doesn't fit in 64 bits"
         ))
     })
@@ -269,10 +292,10 @@ fn fold_nums(
 /// The value of a number. A rational takes room in the heap.
 fn number(m: &mut Machine, n: Num) -> R {
     val(match n {
-        Num::Int(n) => Value::Int(n),
+        Num::Int(n) => Value::int(n),
         Num::Ratio(r) => {
             m.ensure(HEADER)?;
-            Value::Obj(m.heap.ratio(r)?)
+            Value::Obj(m.heap.ratio(r, At::NOWHERE)?)
         }
     })
 }
@@ -312,7 +335,7 @@ fn div(m: &mut Machine, a: &[Value]) -> R {
     for v in by {
         let x = num(m, *v, "/")?;
         if x.is_zero() {
-            return fail("/: division by zero".into());
+            return blame(m, *v, "/: division by zero".into());
         }
         acc = operate(m, "/", Num::div, acc, x)?;
     }
@@ -324,7 +347,7 @@ fn divide(m: &mut Machine, a: &[Value], who: &str, f: fn(Num, Num) -> Option<Num
     want(a, 2, who)?;
     let (x, y) = (num(m, a[0], who)?, num(m, a[1], who)?);
     if y.is_zero() {
-        return fail(format!("{who}: division by zero"));
+        return blame(m, a[1], format!("{who}: division by zero"));
     }
     let result = operate(m, who, f, x, y)?;
     number(m, result)
@@ -388,10 +411,11 @@ fn max(m: &mut Machine, a: &[Value]) -> R {
 fn abs(m: &mut Machine, a: &[Value]) -> R {
     want(a, 1, "abs")?;
     let n = num(m, a[0], "abs")?;
-    if !n.is_negative() {
-        return val(a[0]);
-    }
-    let n = operate(m, "abs", Num::sub, Num::Int(0), n)?;
+    let n = if n.is_negative() {
+        operate(m, "abs", Num::sub, Num::Int(0), n)?
+    } else {
+        n
+    };
     number(m, n)
 }
 
@@ -409,9 +433,9 @@ fn shift(m: &Machine, a: &[Value], who: &str, left: bool) -> R {
     want(a, 2, who)?;
     let (x, n) = (int(m, a[0], who)?, int(m, a[1], who)?);
     if !(0..64).contains(&n) {
-        return fail(format!("{who}: shift by {n}"));
+        return blame(m, a[1], format!("{who}: shift by {n}"));
     }
-    val(Value::Int(if left { x << n } else { x >> n }))
+    val(Value::int(if left { x << n } else { x >> n }))
 }
 
 fn shift_left(m: &mut Machine, a: &[Value]) -> R {
@@ -437,11 +461,11 @@ fn pred(a: &[Value], who: &str, f: impl Fn(Value) -> bool) -> R {
 
 fn is_number(m: &mut Machine, a: &[Value]) -> R {
     pred(a, "number?", |v| {
-        matches!(v, Value::Int(_)) || ratio(m, v).is_some()
+        matches!(v, Value::Int(_, _)) || ratio(m, v).is_some()
     })
 }
 fn is_integer(_: &mut Machine, a: &[Value]) -> R {
-    pred(a, "integer?", |v| matches!(v, Value::Int(_)))
+    pred(a, "integer?", |v| matches!(v, Value::Int(_, _)))
 }
 fn is_null(_: &mut Machine, a: &[Value]) -> R {
     pred(a, "null?", |v| v == Value::Nil)
@@ -458,7 +482,9 @@ fn is_symbol(_: &mut Machine, a: &[Value]) -> R {
     pred(a, "symbol?", |v| matches!(v, Value::Sym(_)))
 }
 fn is_string(m: &mut Machine, a: &[Value]) -> R {
-    pred(a, "string?", |v| obj_is(m, v, |o| matches!(o, Obj::Str(_))))
+    pred(a, "string?", |v| {
+        obj_is(m, v, |o| matches!(o, Obj::Str(..)))
+    })
 }
 fn is_vector(m: &mut Machine, a: &[Value]) -> R {
     pred(a, "vector?", |v| {
@@ -508,8 +534,8 @@ fn equal(m: &mut Machine, a: &[Value]) -> R {
                 work.push((*a1, *a2))?;
                 true
             }
-            (Some(Obj::Ratio(r1)), Some(Obj::Ratio(r2))) => r1 == r2,
-            (Some(Obj::Str(s1)), Some(Obj::Str(s2))) => s1 == s2,
+            (Some(Obj::Ratio(r1, _)), Some(Obj::Ratio(r2, _))) => r1 == r2,
+            (Some(Obj::Str(s1, _)), Some(Obj::Str(s2, _))) => s1 == s2,
             (Some(Obj::Vector(v1)), Some(Obj::Vector(v2))) => {
                 if v1.len() != v2.len() {
                     false
@@ -575,7 +601,7 @@ fn list(m: &mut Machine, a: &[Value]) -> R {
 fn length(m: &mut Machine, a: &[Value]) -> R {
     want(a, 1, "length")?;
     let n = list_items(m, a[0], "length")?.len();
-    val(Value::Int(n as i64))
+    val(Value::int(n as i64))
 }
 
 fn reverse(m: &mut Machine, a: &[Value]) -> R {
@@ -612,7 +638,7 @@ fn list_ref(m: &mut Machine, a: &[Value]) -> R {
         v = pair(m, v, "list-ref")?.1;
     }
     if k < 0 {
-        return fail(format!("list-ref: index {k}"));
+        return blame(m, a[1], format!("list-ref: index {k}"));
     }
     val(pair(m, v, "list-ref")?.0)
 }
@@ -654,7 +680,7 @@ fn make_vector(m: &mut Machine, a: &[Value]) -> R {
     }
     let n = int(m, a[0], "make-vector")?;
     if n < 0 {
-        return fail(format!("make-vector: negative length {n}"));
+        return blame(m, a[0], format!("make-vector: negative length {n}"));
     }
     let bytes = (n as u64)
         .checked_mul(SLOT as u64)
@@ -663,7 +689,7 @@ fn make_vector(m: &mut Machine, a: &[Value]) -> R {
         .ok_or(Fault::Fatal(Error::OutOfMemory))?;
     m.ensure(bytes)?;
     m.burn(n as u64 / 16 + 1)?;
-    let fill = a.get(1).copied().unwrap_or(Value::Int(0));
+    let fill = a.get(1).copied().unwrap_or(Value::int(0));
     val(Value::Obj(m.heap.vector(n as usize, fill)?))
 }
 
@@ -699,7 +725,7 @@ fn vector_set(m: &mut Machine, a: &[Value]) -> R {
 
 fn vector_length(m: &mut Machine, a: &[Value]) -> R {
     want(a, 1, "vector-length")?;
-    val(Value::Int(vector_of(m, a[0], "vector-length")? as i64))
+    val(Value::int(vector_of(m, a[0], "vector-length")? as i64))
 }
 
 fn vector_fill(m: &mut Machine, a: &[Value]) -> R {
@@ -716,7 +742,7 @@ fn vector_fill(m: &mut Machine, a: &[Value]) -> R {
 
 fn string_length(m: &mut Machine, a: &[Value]) -> R {
     want(a, 1, "string-length")?;
-    val(Value::Int(m.str_of(a[0], "string-length")?.len() as i64))
+    val(Value::int(m.str_of(a[0], "string-length")?.len() as i64))
 }
 
 /// The byte at `i`, as an integer: strings are UTF-8, indexed by byte.
@@ -724,7 +750,7 @@ fn string_ref(m: &mut Machine, a: &[Value]) -> R {
     want(a, 2, "string-ref")?;
     let s = m.str_of(a[0], "string-ref")?;
     let i = index(m, a[1], s.len(), "string-ref")?;
-    val(Value::Int(s.as_bytes()[i] as i64))
+    val(Value::int(s.as_bytes()[i] as i64))
 }
 
 fn substring(m: &mut Machine, a: &[Value]) -> R {
@@ -813,10 +839,12 @@ fn string_to_number(m: &mut Machine, a: &[Value]) -> R {
 fn symbol_to_string(m: &mut Machine, a: &[Value]) -> R {
     want(a, 1, "symbol->string")?;
     let Value::Sym(s) = a[0] else {
-        return fail(format!(
-            "symbol->string: expected a symbol, got {}",
-            m.brief(a[0])
-        ));
+        let got = m.brief(a[0]);
+        return blame(
+            m,
+            a[0],
+            format!("symbol->string: expected a symbol, got {got}"),
+        );
     };
     let name = m.heap.name_rc(s);
     new_string(m, name)
@@ -846,7 +874,7 @@ fn codes_to_string(m: &mut Machine, a: &[Value]) -> R {
         let n = int(m, *c, "codes->string")?;
         match u32::try_from(n).ok().and_then(char::from_u32) {
             Some(ch) => text.push(ch)?,
-            None => return fail(format!("codes->string: {n} is not a character")),
+            None => return blame(m, *c, format!("codes->string: {n} is not a character")),
         }
     }
     text_string(m, text)
@@ -870,7 +898,7 @@ fn map_handle(m: &Machine, v: Value, who: &str) -> Result<Handle, Fault> {
     {
         return Ok(h);
     }
-    fail(format!("{who}: expected a map, got {}", m.brief(v)))
+    blame(m, v, format!("{who}: expected a map, got {}", m.brief(v)))
 }
 
 fn make_map(m: &mut Machine, a: &[Value]) -> R {
@@ -892,7 +920,7 @@ fn map_ref(m: &mut Machine, a: &[Value]) -> R {
     match (found, a.get(2)) {
         (Some(v), _) => val(v),
         (None, Some(default)) => val(*default),
-        (None, None) => fail(format!("map-ref: no key {}", m.brief(a[1]))),
+        (None, None) => blame(m, a[1], format!("map-ref: no key {}", m.brief(a[1]))),
     }
 }
 
@@ -928,7 +956,7 @@ fn map_count(m: &mut Machine, a: &[Value]) -> R {
         Some(Obj::Map(map)) => map.len(),
         _ => 0,
     };
-    val(Value::Int(n as i64))
+    val(Value::int(n as i64))
 }
 
 /// The keys, sorted, as a list.
@@ -961,10 +989,10 @@ fn map_keys(m: &mut Machine, a: &[Value]) -> R {
     for k in keys.drain() {
         values.push(match k {
             Key::Bool(b) => Value::Bool(b),
-            Key::Num(Num::Int(n)) => Value::Int(n),
-            Key::Num(Num::Ratio(r)) => Value::Obj(m.heap.ratio(r)?),
+            Key::Num(Num::Int(n)) => Value::int(n),
+            Key::Num(Num::Ratio(r)) => Value::Obj(m.heap.ratio(r, At::NOWHERE)?),
             Key::Sym(s) => Value::Sym(s),
-            Key::Str(s) => Value::Obj(m.heap.string(s)?),
+            Key::Str(s) => Value::Obj(m.heap.string(s, At::NOWHERE)?),
         })?;
     }
     val(make_list(m, &values)?)
@@ -992,6 +1020,7 @@ fn error(m: &mut Machine, a: &[Value]) -> R {
         Ok(s) => text.push_str(&s[..floor_char(&s, ERROR_TEXT)])?,
         Err(_) => text.push_str(&m.brief(a[0]))?,
     }
+    let mut at = At::NOWHERE;
     for v in &a[1..] {
         if text.as_str().len() >= ERROR_TEXT {
             text.push_str(" ...")?;
@@ -999,8 +1028,11 @@ fn error(m: &mut Machine, a: &[Value]) -> R {
         }
         text.push(' ')?;
         text.push_str(&m.brief(*v))?;
+        at = at.or(m.at(*v));
     }
-    Err(Fault::Error(text.as_str().into()))
+    // The place of the first value the message is about; if none has one,
+    // that of the message.
+    Err(Fault::Error(text.as_str().into(), at.or(m.at(a[0]))))
 }
 
 /// The largest character boundary of `s` at most `max`.
@@ -1038,15 +1070,15 @@ fn eval_in(m: &mut Machine, a: &[Value]) -> R {
     }
     // The arguments are rooted on the VM's stack, so a collection can
     // make room if reading runs out; then it is tried once more.
-    let forms = match read_all(&source, &mut m.heap) {
+    let forms = match read_all(&source, 0, &mut m.heap) {
         Err(ReadError::OutOfMemory) => {
             m.collect();
-            read_all(&source, &mut m.heap)
+            read_all(&source, 0, &mut m.heap)
         }
         other => other,
     }
     .map_err(|e| match e {
-        ReadError::Syntax(e) => Fault::Error(format!("eval-in: syntax error: {e}")),
+        ReadError::Syntax(e) => Fault::error(format!("eval-in: syntax error: {e}")),
         ReadError::OutOfMemory => Fault::Fatal(Error::OutOfMemory),
     })?;
     let mut no_macros = HashMap::new();
@@ -1066,7 +1098,7 @@ fn cap_id(m: &Machine, v: Value, who: &str) -> Result<CapId, Fault> {
             .get(i as usize)
             .copied()
             .ok_or_else(|| Fault::internal("capability index")),
-        _ => fail(format!("{who}: not a capability: {}", m.brief(v))),
+        _ => blame(m, v, format!("{who}: not a capability: {}", m.brief(v))),
     }
 }
 
@@ -1074,7 +1106,7 @@ fn invoke(m: &mut Machine, cap: CapId, request: Request, who: &str) -> Result<Re
     m.burn(1)?;
     m.host
         .invoke(&m.name, cap, request)
-        .map_err(|e| Fault::Error(format!("{who}: {e}")))
+        .map_err(|e| Fault::error(format!("{who}: {e}")))
 }
 
 fn read_file(m: &mut Machine, a: &[Value]) -> R {
@@ -1125,8 +1157,8 @@ fn buffer_read(m: &mut Machine, a: &[Value]) -> R {
     };
     m.burn(text.len() as u64 / 16)?;
     m.ensure(3 * HEADER + text.len())?;
-    let text = Value::Obj(m.heap.string(text)?);
-    val(make_list(m, &[Value::Int(version as i64), text])?)
+    let text = Value::Obj(m.heap.string(text, At::NOWHERE)?);
+    val(make_list(m, &[Value::int(version as i64), text])?)
 }
 
 /// `(buffer-selections cap)`: `(version ((anchor head) ...))`, the
@@ -1143,10 +1175,10 @@ fn buffer_selections(m: &mut Machine, a: &[Value]) -> R {
     m.burn(selections.len() as u64 + 1)?;
     let mut pairs = Value::Nil;
     for (anchor, head) in selections.into_iter().rev() {
-        let pair = make_list(m, &[Value::Int(anchor as i64), Value::Int(head as i64)])?;
+        let pair = make_list(m, &[Value::int(anchor as i64), Value::int(head as i64)])?;
         pairs = Value::Obj(m.heap.pair(pair, pairs)?);
     }
-    val(make_list(m, &[Value::Int(version as i64), pairs])?)
+    val(make_list(m, &[Value::int(version as i64), pairs])?)
 }
 
 /// A byte offset or a line number: an integer, not negative.
@@ -1165,8 +1197,8 @@ fn line_read(m: &mut Machine, cap: Value, query: LineQuery, who: &'static str) -
         return Err(Fault::internal("line read reply"));
     };
     m.burn(1)?;
-    let version = Value::Int(version as i64);
-    let n = |x: usize| Value::Int(x as i64);
+    let version = Value::int(version as i64);
+    let n = |x: usize| Value::int(x as i64);
     let list = match answer {
         LineAnswer::Count(count) => make_list(m, &[version, n(count)])?,
         LineAnswer::Line(line) => make_list(m, &[version, n(line)])?,
@@ -1246,7 +1278,7 @@ fn buffer_edit(m: &mut Machine, a: &[Value]) -> R {
     let Reply::Version(version) = invoke(m, cap, request, "buffer-edit")? else {
         return Err(Fault::internal("buffer-edit reply"));
     };
-    val(Value::Int(version as i64))
+    val(Value::int(version as i64))
 }
 
 /// `(buffer-open cap name text)`: shows `text` in the package's own

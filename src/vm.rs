@@ -41,6 +41,7 @@ use crate::heap::{
 };
 use crate::host::{CapId, Host};
 use crate::number::Num;
+use crate::place::At;
 use crate::reader::{Datum, ReadError, Sym, read_all};
 use crate::value::{Handle, Key, Obj, Upval, Value};
 
@@ -56,8 +57,8 @@ pub(crate) const BATCH: u32 = 64;
 const PRELUDE: &str = include_str!("prelude.ashl");
 
 pub(crate) enum Fault {
-    /// Catchable: a message.
-    Error(String),
+    /// Catchable: a message, and where the value it is about was written.
+    Error(String, At),
     /// Catchable: a value the package raised.
     Raise(Value),
     /// Not catchable.
@@ -65,6 +66,11 @@ pub(crate) enum Fault {
 }
 
 impl Fault {
+    /// An error about no value in particular.
+    pub(crate) fn error(text: String) -> Fault {
+        Fault::Error(text, At::NOWHERE)
+    }
+
     pub(crate) fn internal(what: &str) -> Fault {
         Fault::Fatal(Error::Internal(what.to_string()))
     }
@@ -73,7 +79,7 @@ impl Fault {
 impl From<CErr> for Fault {
     fn from(e: CErr) -> Fault {
         match e {
-            CErr::Msg(m) => Fault::Error(m),
+            CErr::Msg(m) => Fault::error(m),
             CErr::Fuel => Fault::Fatal(Error::OutOfFuel),
             CErr::Interrupted => Fault::Fatal(Error::Interrupted),
             CErr::Memory => Fault::Fatal(Error::OutOfMemory),
@@ -160,6 +166,13 @@ pub(crate) struct Machine {
     pub(crate) caps: Value,
     /// Values the host holds (procedures it was handed).
     pub(crate) pinned: Buf<Value>,
+    /// How many sources the host has given to `chunk`.
+    pub(crate) source: u32,
+    /// What the last call returned, kept until the next one so that the
+    /// host can ask where its parts were written.
+    pub(crate) result: Value,
+    /// Where the value the last call's error is about was written.
+    pub(crate) error_at: At,
 }
 
 impl Machine {
@@ -200,8 +213,11 @@ impl Machine {
             name: name.to_string(),
             state: Value::Nil,
             caps: Value::Nil,
+            source: 0,
+            result: Value::Nil,
+            error_at: At::NOWHERE,
         };
-        let forms = read_all(PRELUDE, &mut m.heap).map_err(read_error)?;
+        let forms = read_all(PRELUDE, 0, &mut m.heap).map_err(read_error)?;
         let mut no_macros = HashMap::new();
         let params = [m.heap.intern("caps")?, m.heap.intern("state")?];
         let code = m
@@ -269,6 +285,7 @@ impl Machine {
     /// what the chunk defines, or (`replace`) only what it defines. If
     /// anything fails, the version before stays.
     pub(crate) fn chunk(&mut self, source: &str, replace: bool) -> Result<Value, Error> {
+        self.source = self.source.saturating_add(1);
         let (code, macros) = match self.load(source, replace) {
             Err(Error::OutOfMemory) => {
                 // Symbols are interned as the chunk is read and compiled,
@@ -308,7 +325,7 @@ impl Machine {
         source: &str,
         replace: bool,
     ) -> Result<(Code, HashMap<Sym, Rc<Rules>>), Error> {
-        let forms = read_all(source, &mut self.heap).map_err(read_error)?;
+        let forms = read_all(source, self.source, &mut self.heap).map_err(read_error)?;
         let mut macros = if replace {
             HashMap::new()
         } else {
@@ -372,7 +389,7 @@ impl Machine {
             .chain(self.globals.iter().flatten().copied())
             .chain(self.base.iter().flatten().copied())
             .chain(saved.iter().flatten().copied())
-            .chain([self.state, self.caps])
+            .chain([self.state, self.caps, self.result])
             .chain(self.frames.iter().map(|f| Value::Obj(f.closure)))
             .chain(self.open.iter().map(|(_, h)| Value::Obj(*h)))
             .chain(self.tries.iter().map(|t| t.handler));
@@ -423,12 +440,16 @@ impl Machine {
         loop {
             let raised = match fault {
                 Fault::Fatal(e) => return Err(e),
-                Fault::Error(m) => Err(m),
+                Fault::Error(m, at) => Err((m, at)),
                 Fault::Raise(v) => Ok(v),
             };
             let Some(rec) = self.tries.pop() else {
+                self.error_at = match &raised {
+                    Err((_, at)) => *at,
+                    Ok(v) => self.at(*v),
+                };
                 return Err(Error::Raised(match raised {
-                    Err(m) => m,
+                    Err((m, _)) => m,
                     Ok(v) => self.repr(v, 200),
                 }));
             };
@@ -442,12 +463,13 @@ impl Machine {
             self.stack.push(rec.handler)?;
             let value = match raised {
                 Ok(v) => v,
-                Err(m) => {
+                // The handler gets the message, and not the place.
+                Err((m, _)) => {
                     if let Err(f) = self.ensure(HEADER + m.len()) {
                         fault = f;
                         continue;
                     }
-                    Value::Obj(self.heap.string(m)?)
+                    Value::Obj(self.heap.string(m, At::NOWHERE)?)
                 }
             };
             self.stack.push(value)?;
@@ -550,7 +572,7 @@ impl Machine {
                         let v = match self.base.get(s as usize) {
                             Some(Some(v)) => *v,
                             _ => {
-                                return Err(Fault::Error(format!(
+                                return Err(Fault::error(format!(
                                     "unbound variable: {}",
                                     self.slot_name(s)
                                 )));
@@ -631,7 +653,7 @@ impl Machine {
                         }
                         let shadowed = matches!(self.globals.get(slot as usize), Some(Some(_)));
                         let fast = match (shadowed, self.stack[n - 2], self.stack[n - 1]) {
-                            (false, Value::Int(a), Value::Int(b)) => p.apply(a, b),
+                            (false, Value::Int(a, _), Value::Int(b, _)) => p.apply(a, b),
                             _ => None,
                         };
                         if let Some(v) = fast {
@@ -683,13 +705,23 @@ impl Machine {
             Value::Builtin(id) => return self.call_builtin(id, fpos, tail),
             Value::Obj(h) => match self.heap.get(h) {
                 Some(Obj::Closure(p, _)) => (p.clone(), h),
-                _ => return Err(Fault::Error(format!("not a procedure: {}", self.brief(f)))),
+                _ => {
+                    return Err(Fault::Error(
+                        format!("not a procedure: {}", self.brief(f)),
+                        self.at(f),
+                    ));
+                }
             },
-            _ => return Err(Fault::Error(format!("not a procedure: {}", self.brief(f)))),
+            _ => {
+                return Err(Fault::Error(
+                    format!("not a procedure: {}", self.brief(f)),
+                    self.at(f),
+                ));
+            }
         };
         let nparams = proto.nparams;
         if argc < nparams || (!proto.rest && argc > nparams) {
-            return Err(Fault::Error(format!(
+            return Err(Fault::error(format!(
                 "{}: expected {}{} argument(s), got {argc}",
                 proto.name,
                 if proto.rest { "at least " } else { "" },
@@ -880,7 +912,7 @@ impl Machine {
         if let Some(Some(v)) = self.base.get(i) {
             return Ok(*v);
         }
-        Err(Fault::Error(format!(
+        Err(Fault::error(format!(
             "unbound variable: {}",
             self.slot_name(s)
         )))
@@ -903,10 +935,10 @@ impl Machine {
         Ok(match d {
             Datum::Nil => Value::Nil,
             Datum::Bool(b) => Value::Bool(*b),
-            Datum::Int(n) => Value::Int(*n),
-            Datum::Ratio(r) => Value::Obj(self.heap.ratio(*r)?),
+            Datum::Int(n, at) => Value::Int(*n, *at),
+            Datum::Ratio(r, at) => Value::Obj(self.heap.ratio(*r, *at)?),
             Datum::Sym(s) => Value::Sym(self.heap.root(*s)),
-            Datum::Str(s) => Value::Obj(self.heap.string(s.clone())?),
+            Datum::Str(s, at) => Value::Obj(self.heap.string(s.clone(), *at)?),
             Datum::List(items, tail) => {
                 let mut v = match tail {
                     Some(t) => self.build(t)?,
@@ -958,6 +990,18 @@ impl Machine {
         Ok(())
     }
 
+    /// Where `v` was written, for a string or a number that was.
+    pub(crate) fn at(&self, v: Value) -> At {
+        match v {
+            Value::Int(_, at) => at.into(),
+            Value::Obj(h) => match self.heap.get(h) {
+                Some(Obj::Ratio(_, at) | Obj::Str(_, at)) => *at,
+                _ => At::NOWHERE,
+            },
+            _ => At::NOWHERE,
+        }
+    }
+
     pub(crate) fn brief(&self, v: Value) -> String {
         self.repr(v, 60)
     }
@@ -977,7 +1021,7 @@ impl Machine {
             Value::Unspecified => out.push_str("#<unspecified>"),
             Value::Bool(true) => out.push_str("#t"),
             Value::Bool(false) => out.push_str("#f"),
-            Value::Int(n) => out.push_str(&n.to_string()),
+            Value::Int(n, _) => out.push_str(&n.to_string()),
             Value::Sym(s) => out.push_str(self.heap.name(s)),
             Value::Builtin(id) => {
                 let name = BUILTINS.get(id as usize).map_or("?", |b| b.name);
@@ -988,8 +1032,8 @@ impl Machine {
             Value::Cap(_) => out.push_str("#<capability>"),
             Value::Obj(h) => match self.heap.get(h) {
                 None => out.push_str("#<stale>"),
-                Some(Obj::Ratio(r)) => out.push_str(&r.to_string()),
-                Some(Obj::Str(s)) => {
+                Some(Obj::Ratio(r, _)) => out.push_str(&r.to_string()),
+                Some(Obj::Str(s, _)) => {
                     out.push('"');
                     for c in s.chars() {
                         match c {
@@ -1070,36 +1114,42 @@ impl Machine {
     pub(crate) fn str_of(&self, v: Value, who: &str) -> Result<Rc<str>, Fault> {
         match v {
             Value::Obj(h) => match self.heap.get(h) {
-                Some(Obj::Str(s)) => Ok(s.clone()),
-                _ => Err(Fault::Error(format!(
-                    "{who}: expected a string, got {}",
-                    self.brief(v)
-                ))),
+                Some(Obj::Str(s, _)) => Ok(s.clone()),
+                _ => Err(Fault::Error(
+                    format!("{who}: expected a string, got {}", self.brief(v)),
+                    self.at(v),
+                )),
             },
-            _ => Err(Fault::Error(format!(
-                "{who}: expected a string, got {}",
-                self.brief(v)
-            ))),
+            _ => Err(Fault::Error(
+                format!("{who}: expected a string, got {}", self.brief(v)),
+                self.at(v),
+            )),
         }
     }
 
     pub(crate) fn key(&self, v: Value, who: &str) -> Result<Key, Fault> {
         match v {
             Value::Bool(b) => Ok(Key::Bool(b)),
-            Value::Int(n) => Ok(Key::Num(Num::Int(n))),
+            Value::Int(n, _) => Ok(Key::Num(Num::Int(n))),
             Value::Sym(s) => Ok(Key::Sym(s)),
             Value::Obj(h) => match self.heap.get(h) {
-                Some(Obj::Ratio(r)) => Ok(Key::Num(Num::Ratio(*r))),
-                Some(Obj::Str(s)) => Ok(Key::Str(s.clone())),
-                _ => Err(Fault::Error(format!(
+                Some(Obj::Ratio(r, _)) => Ok(Key::Num(Num::Ratio(*r))),
+                Some(Obj::Str(s, _)) => Ok(Key::Str(s.clone())),
+                _ => Err(Fault::Error(
+                    format!(
+                        "{who}: map keys are booleans, numbers, symbols or strings, not {}",
+                        self.brief(v)
+                    ),
+                    self.at(v),
+                )),
+            },
+            _ => Err(Fault::Error(
+                format!(
                     "{who}: map keys are booleans, numbers, symbols or strings, not {}",
                     self.brief(v)
-                ))),
-            },
-            _ => Err(Fault::Error(format!(
-                "{who}: map keys are booleans, numbers, symbols or strings, not {}",
-                self.brief(v)
-            ))),
+                ),
+                self.at(v),
+            )),
         }
     }
 
@@ -1167,7 +1217,7 @@ impl Sink for Charged<'_> {
 pub(crate) fn fatal(f: Fault) -> Error {
     match f {
         Fault::Fatal(e) => e,
-        Fault::Error(m) => Error::Raised(m),
+        Fault::Error(m, _) => Error::Raised(m),
         Fault::Raise(_) => Error::Raised("a value was raised".into()),
     }
 }

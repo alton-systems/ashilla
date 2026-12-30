@@ -8,22 +8,35 @@ use std::rc::Rc;
 pub(crate) use crate::heap::Handle;
 use crate::heap::{Code, ENTRY, Sym};
 use crate::number::{Num, Ratio};
+use crate::place::{At, ShortAt};
 
 /// A value. Copy, 16 bytes; everything larger lives in the heap.
 ///
 /// `Cap(i)` is entry `i` of the engine's own capability list: an index
 /// that means nothing in another engine, and that no operation in the
 /// language can make from a number.
+///
+/// An integer, a rational or a string says where it was read, if it was
+/// (`crate::place`). That is no part of the value: `==` ignores it.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Value {
     Nil,
     Unspecified,
     Bool(bool),
-    Int(i64),
+    Int(i64, ShortAt),
     Sym(Sym),
     Builtin(u16),
     Cap(u32),
     Obj(Handle),
+}
+
+const _: () = assert!(size_of::<Value>() == 16);
+
+impl Value {
+    /// An integer that was computed: it has no place.
+    pub(crate) fn int(n: i64) -> Value {
+        Value::Int(n, ShortAt::NOWHERE)
+    }
 }
 
 /// A heap object, as the VM reads it. Only the heap stores one, and
@@ -31,9 +44,9 @@ pub(crate) enum Value {
 pub(crate) enum Obj {
     Pair(Value, Value),
     /// A rational that isn't an integer. Immutable.
-    Ratio(Ratio),
+    Ratio(Ratio, At),
     /// Immutable text.
-    Str(Rc<str>),
+    Str(Rc<str>, At),
     Vector(Vec<Value>),
     Map(HashMap<Key, Value>),
     /// Compiled code and the upvalues it captured, in the order its

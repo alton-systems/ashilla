@@ -105,16 +105,16 @@ impl Prim {
     /// (an overflow, a division by zero), with its own error.
     pub(crate) fn apply(self, a: i64, b: i64) -> Option<Value> {
         Some(match self {
-            Prim::Add => Value::Int(a.checked_add(b)?),
-            Prim::Sub => Value::Int(a.checked_sub(b)?),
-            Prim::Mul => Value::Int(a.checked_mul(b)?),
+            Prim::Add => Value::int(a.checked_add(b)?),
+            Prim::Sub => Value::int(a.checked_sub(b)?),
+            Prim::Mul => Value::int(a.checked_mul(b)?),
             Prim::Eq => Value::Bool(a == b),
             Prim::Lt => Value::Bool(a < b),
             Prim::Gt => Value::Bool(a > b),
             Prim::Le => Value::Bool(a <= b),
             Prim::Ge => Value::Bool(a >= b),
-            Prim::Quotient => Value::Int(a.checked_div(b)?),
-            Prim::Remainder => Value::Int(a.checked_rem(b)?),
+            Prim::Quotient => Value::int(a.checked_div(b)?),
+            Prim::Remainder => Value::int(a.checked_rem(b)?),
         })
     }
 }
@@ -628,9 +628,9 @@ impl<'m> Compiler<'m> {
 
     fn expr_inner(&mut self, d: &Datum, tail: bool, top: bool, e: &mut Emit) -> CResult {
         match d {
-            Datum::Int(n) => e.konst(Value::Int(*n))?,
+            Datum::Int(n, at) => e.konst(Value::Int(*n, *at))?,
             Datum::Bool(b) => e.konst(Value::Bool(*b))?,
-            Datum::Ratio(_) | Datum::Str(_) | Datum::Vector(_) => self.quote(d, e)?,
+            Datum::Ratio(..) | Datum::Str(..) | Datum::Vector(_) => self.quote(d, e)?,
             Datum::Nil => return Err(msg("() is not an expression; write '()")),
             Datum::Sym(s) => self.variable(*s, e)?,
             Datum::List(_, Some(_)) => return Err(msg("a dotted list is not an expression")),
@@ -654,7 +654,7 @@ impl<'m> Compiler<'m> {
         match d {
             Datum::Nil => e.konst(Value::Nil),
             Datum::Bool(b) => e.konst(Value::Bool(*b)),
-            Datum::Int(n) => e.konst(Value::Int(*n)),
+            Datum::Int(n, at) => e.konst(Value::Int(*n, *at)),
             Datum::Sym(s) => e.konst(Value::Sym(self.heap.root(*s))),
             _ => {
                 e.quotes.push(d.clone())?;
