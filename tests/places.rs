@@ -337,11 +337,11 @@ fn a_result_is_let_go_at_the_next_call() {
     };
     let host = Host::new(std::env::temp_dir());
     let mut p = Package::load_granted("big", &[], vec![], "", &host, limits).unwrap();
-    // Three quarters of the budget, each time.
+    // Most of the budget each time, with the copy for the host.
     for _ in 0..10 {
-        p.run("(make-vector 196608 \"a\")").unwrap();
-        assert!(p.memory_used() > 3 << 20);
-        assert!(p.place(&[196_607]).is_some());
+        p.run("(make-vector 75000 \"a\")").unwrap();
+        assert!(p.memory_used() > 1 << 20);
+        assert!(p.place(&[74_999]).is_some());
     }
     p.run("1").unwrap();
     p.collect_garbage();

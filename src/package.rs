@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::error::Error;
-use crate::heap::{ENTRY, HEADER, SLOT};
+use crate::heap::{Buf, Charge, ENTRY, HEADER, SLOT};
 use crate::host::{CapId, Effect, Host};
 use crate::number::{Num, Ratio};
 use crate::place::{At, Place};
@@ -257,6 +257,10 @@ impl Package {
     /// with the current definitions plus the chunk's. The chunk's top
     /// level gets the package's capabilities as `caps` and its state
     /// as `state`. If it fails, the version before stays.
+    ///
+    /// Its result is copied for the host, and the copy has to fit in what is
+    /// left of the package's memory and fuel. If only that fails, the chunk
+    /// has run, and the new version stays.
     pub fn run(&mut self, source: &str) -> Result<Data, Error> {
         self.begin()?;
         let v = self.m.chunk(source, false)?;
@@ -353,6 +357,7 @@ impl Package {
 
     /// A global procedure, to call again with [`Package::call_value`].
     pub fn function(&mut self, name: &str) -> Result<Data, Error> {
+        self.begin()?;
         let f = self
             .m
             .lookup(name)
@@ -464,9 +469,31 @@ impl Package {
     }
 
     fn out(&mut self, v: Value) -> Result<Data, Error> {
-        let data = data_out(&mut self.m, self.id, v, 0)?;
+        // Rooted here, it and all it holds outlive a collection that makes
+        // room for the copy.
         self.m.result = v;
-        Ok(data)
+        let result = self.copy(v);
+        if result.is_err() {
+            self.m.result = Value::Nil;
+        }
+        result
+    }
+
+    /// `v` as data for the host. If it can't be, nothing stays pinned.
+    fn copy(&mut self, v: Value) -> Result<Data, Error> {
+        let pinned = self.m.pinned.len();
+        let charge = self.m.heap.copy_charge();
+        let mut copy = Copy {
+            m: &mut self.m,
+            package: self.id,
+            charge,
+        };
+        let result = copy.value(v, 0);
+        if result.is_err() {
+            self.m.pinned.truncate(pinned);
+            self.m.pinned.shrink(pinned);
+        }
+        result
     }
 
     fn data_in(&mut self, args: &[Data]) -> Result<Vec<Value>, Error> {
@@ -572,99 +599,169 @@ fn data_bytes(d: &Data, depth: usize) -> Result<usize, Error> {
     })
 }
 
-enum Shape {
-    Str(String),
-    List,
-    Vector(Vec<Value>),
-    Map(Vec<(Key, Value)>),
-    Procedure,
+/// A copy of a value as data for the host, being made.
+///
+/// `Data` is a tree, so what the package shares is copied once for each way
+/// to reach it: a list of a few objects can be a copy of any size. So the
+/// copy is charged as it grows, before each part is allocated, and burns
+/// fuel for each part, as if the package had made it. The charge is given
+/// back when the copy is handed over: then it is the host's.
+struct Copy<'a> {
+    m: &'a mut Machine,
+    package: u64,
+    charge: Charge,
 }
 
-/// A value as data for the host. Procedures are pinned, so the host
-/// can call them back; nesting deeper than 64 (or a cycle) is refused.
-fn data_out(m: &mut Machine, package: u64, v: Value, depth: usize) -> Result<Data, Error> {
-    if depth > 64 {
-        return Err(Error::Host("too deep, or a cycle".into()));
+impl Copy<'_> {
+    /// Fuel for the next piece of work, unless the host has interrupted.
+    fn step(&mut self, fuel: u64) -> Result<(), Error> {
+        if self.m.stop.load(Ordering::Relaxed) {
+            return Err(Error::Interrupted);
+        }
+        self.m.burn(fuel).map_err(fatal)
     }
-    let shape = match v {
-        Value::Unspecified => return Ok(Data::Unspecified),
-        Value::Nil => return Ok(Data::Nil),
-        Value::Bool(b) => return Ok(Data::Bool(b)),
-        Value::Int(n, _) => return Ok(Data::Int(n)),
-        Value::Sym(s) => return Ok(Data::Sym(m.heap.name(s).to_string())),
-        Value::Cap(local) => return Ok(Data::Cap(CapRef { package, local })),
-        Value::Builtin(_) => Shape::Procedure,
-        Value::Obj(h) => match m.heap.get(h) {
-            Some(Obj::Ratio(r, _)) => return Ok(Data::Ratio(*r)),
-            Some(Obj::Str(s, _)) => Shape::Str(s.to_string()),
-            Some(Obj::Pair(..)) => Shape::List,
-            Some(Obj::Vector(xs)) => Shape::Vector(xs.clone()),
+
+    /// Charges the copy for `n` things of `bytes` each, collecting if it
+    /// must to make room.
+    fn grow(&mut self, n: usize, bytes: usize) -> Result<(), Error> {
+        self.m.ensure(n.saturating_mul(bytes)).map_err(fatal)?;
+        Ok(self.charge.add(n, bytes)?)
+    }
+
+    fn text(&mut self, s: &str) -> Result<String, Error> {
+        self.step(s.len() as u64 / 16)?;
+        self.grow(1, s.len())?;
+        Ok(s.to_string())
+    }
+
+    /// Room for `n` items, charged.
+    fn items<T>(&mut self, n: usize) -> Result<Vec<T>, Error> {
+        self.grow(n, size_of::<T>())?;
+        Ok(Vec::with_capacity(n))
+    }
+
+    /// How many items the list `v` has.
+    fn length(&mut self, mut v: Value) -> Result<usize, Error> {
+        let limit = self.m.heap.objects();
+        let mut n = 0;
+        while v != Value::Nil {
+            self.step(1)?;
+            let Some((_, rest)) = self.pair(v) else {
+                return Err(Error::Host("only proper lists cross".into()));
+            };
+            v = rest;
+            n += 1;
+            if n > limit {
+                return Err(Error::Host("too deep, or a cycle".into()));
+            }
+        }
+        Ok(n)
+    }
+
+    fn pair(&self, v: Value) -> Option<(Value, Value)> {
+        match v {
+            Value::Obj(h) => match self.m.heap.get(h) {
+                Some(Obj::Pair(a, d)) => Some((*a, *d)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Procedures are pinned, so the host can call them back; nesting
+    /// deeper than 64 (or a cycle) is refused.
+    fn value(&mut self, v: Value, depth: usize) -> Result<Data, Error> {
+        if depth > 64 {
+            return Err(Error::Host("too deep, or a cycle".into()));
+        }
+        self.step(1)?;
+        let h = match v {
+            Value::Unspecified => return Ok(Data::Unspecified),
+            Value::Nil => return Ok(Data::Nil),
+            Value::Bool(b) => return Ok(Data::Bool(b)),
+            Value::Int(n, _) => return Ok(Data::Int(n)),
+            Value::Sym(s) => {
+                let name = self.m.heap.name_rc(s);
+                return Ok(Data::Sym(self.text(&name)?));
+            }
+            Value::Cap(local) => {
+                return Ok(Data::Cap(CapRef {
+                    package: self.package,
+                    local,
+                }));
+            }
+            Value::Builtin(_) => return self.procedure(v),
+            Value::Obj(h) => h,
+        };
+        match self.m.heap.get(h) {
+            Some(Obj::Ratio(r, _)) => Ok(Data::Ratio(*r)),
+            Some(Obj::Str(s, _)) => {
+                let s = s.clone();
+                Ok(Data::Str(self.text(&s)?))
+            }
+            Some(Obj::Closure(..)) => self.procedure(v),
+            Some(Obj::Pair(..)) => {
+                let n = self.length(v)?;
+                let mut items = self.items(n)?;
+                let mut rest = v;
+                while let Some((x, next)) = self.pair(rest) {
+                    items.push(self.value(x, depth + 1)?);
+                    rest = next;
+                }
+                Ok(Data::List(items))
+            }
+            Some(Obj::Vector(xs)) => {
+                let n = xs.len();
+                let mut items = self.items(n)?;
+                for i in 0..n {
+                    let Some(Obj::Vector(xs)) = self.m.heap.get(h) else {
+                        return Err(Error::Internal("a vector went away".into()));
+                    };
+                    items.push(self.value(xs[i], depth + 1)?);
+                }
+                Ok(Data::Vector(items))
+            }
             Some(Obj::Map(map)) => {
-                let mut entries: Vec<(Key, Value)> =
-                    map.iter().map(|(k, v)| (k.clone(), *v)).collect();
+                let n = map.len();
+                self.step(n as u64)?;
+                self.m
+                    .ensure(n.saturating_mul(size_of::<(Key, Value)>()))
+                    .map_err(fatal)?;
+                let mut entries: Buf<(Key, Value)> = self.m.heap.buf();
+                if let Some(Obj::Map(map)) = self.m.heap.get(h) {
+                    entries.reserve(n)?;
+                    for (k, v) in map {
+                        entries.push((k.clone(), *v))?;
+                    }
+                }
                 entries.sort_by(|a, b| a.0.cmp(&b.0));
-                Shape::Map(entries)
-            }
-            Some(Obj::Closure(..)) => Shape::Procedure,
-            Some(Obj::Upval(..)) | None => return Err(Error::Internal("not a value".into())),
-        },
-    };
-    Ok(match shape {
-        Shape::Str(s) => Data::Str(s),
-        Shape::Procedure => {
-            m.pinned.push(v)?;
-            Data::Procedure(Opaque {
-                package,
-                root: m.pinned.len() as u32 - 1,
-            })
-        }
-        Shape::List => {
-            let mut items = Vec::new();
-            let mut cur = v;
-            let limit = m.heap.objects();
-            loop {
-                match cur {
-                    Value::Nil => break,
-                    Value::Obj(h) => match m.heap.get(h) {
-                        Some(Obj::Pair(a, d)) => {
-                            items.push(*a);
-                            cur = *d;
-                        }
-                        _ => return Err(Error::Host("only proper lists cross".into())),
-                    },
-                    _ => return Err(Error::Host("only proper lists cross".into())),
-                }
-                if items.len() > limit {
-                    return Err(Error::Host("too deep, or a cycle".into()));
-                }
-            }
-            Data::List(
-                items
-                    .into_iter()
-                    .map(|x| data_out(m, package, x, depth + 1))
-                    .collect::<Result<_, _>>()?,
-            )
-        }
-        Shape::Vector(xs) => Data::Vector(
-            xs.into_iter()
-                .map(|x| data_out(m, package, x, depth + 1))
-                .collect::<Result<_, _>>()?,
-        ),
-        Shape::Map(entries) => Data::Map(
-            entries
-                .into_iter()
-                .map(|(k, v)| {
+                let mut items = self.items(n)?;
+                for (k, v) in entries.drain() {
                     let k = match k {
                         Key::Bool(b) => Data::Bool(b),
                         Key::Num(n) => Data::from(n),
-                        Key::Sym(s) => Data::Sym(m.heap.name(s).to_string()),
-                        Key::Str(s) => Data::Str(s.to_string()),
+                        Key::Sym(s) => {
+                            let name = self.m.heap.name_rc(s);
+                            Data::Sym(self.text(&name)?)
+                        }
+                        Key::Str(s) => Data::Str(self.text(&s)?),
                     };
-                    Ok((k, data_out(m, package, v, depth + 1)?))
-                })
-                .collect::<Result<_, Error>>()?,
-        ),
-    })
+                    items.push((k, self.value(v, depth + 1)?));
+                }
+                Ok(Data::Map(items))
+            }
+            Some(Obj::Upval(..)) | None => Err(Error::Internal("not a value".into())),
+        }
+    }
+
+    fn procedure(&mut self, v: Value) -> Result<Data, Error> {
+        self.m.ensure(SLOT).map_err(fatal)?;
+        self.m.pinned.push(v)?;
+        Ok(Data::Procedure(Opaque {
+            package: self.package,
+            root: self.m.pinned.len() as u32 - 1,
+        }))
+    }
 }
 
 /// The host's rule for a capability one package hands another: it

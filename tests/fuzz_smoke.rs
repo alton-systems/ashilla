@@ -13,7 +13,8 @@ use ashilla::{Data, Effect, Error, Event, Host, Limits, Package, check_selection
 
 mod generate;
 use generate::{
-    Gen, buffer_call, builtins, form, number, numbers_are_reduced, pick, places_are_right,
+    Gen, buffer_call, builtins, copy_is_within_its_charge, form, number, numbers_are_reduced, pick,
+    places_are_right, shared,
 };
 
 /// The words that aren't functions of the base library.
@@ -117,6 +118,7 @@ fn run_one(p: &mut Package, src: &str, sources: &mut Sources, seen: &mut Outcome
         Err(_) => panic!("panicked on {src:?}"),
         Ok(Ok(value)) => {
             assert!(numbers_are_reduced(&value), "{src:?} gave {value}");
+            copy_is_within_its_charge(p, &value);
             seen.ok += 1;
             seen.rationals += usize::from(matches!(value, Data::Ratio(_)));
         }
@@ -271,6 +273,27 @@ fn generated_buffer_calls_leave_the_buffer_sound() {
     for (name, (performed, refused)) in &used {
         assert!(*performed > 0 && *refused > 0, "{name}: {used:?}");
     }
+}
+
+/// Values that share their parts, whose copy for the host may be far larger
+/// than they are: each is handed over within its charge, or refused.
+#[test]
+fn shared_values_cross_within_their_charge() {
+    let host = Host::new(std::env::temp_dir());
+    let limits = Limits {
+        memory: 1 << 20,
+        fuel: 200_000,
+    };
+    let mut g = Gen::random(0x5a4ed);
+    let cases = if cfg!(debug_assertions) { 300 } else { 3_000 };
+    let mut seen = Outcomes::default();
+    for _ in 0..cases {
+        let mut p = Package::load_granted("fuzz", &[], vec![], "", &host, limits).unwrap();
+        run_one(&mut p, &shared(&mut g), &mut Sources::new(""), &mut seen);
+        assert!(p.memory_used() <= limits.memory);
+    }
+    println!("{seen:?}");
+    assert!(seen.ok > cases / 10 && seen.limits > cases / 10, "{seen:?}");
 }
 
 /// The programs the libFuzzer targets start from still run as they are, and

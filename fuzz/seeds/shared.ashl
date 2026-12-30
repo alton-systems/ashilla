@@ -1,0 +1,6 @@
+;; SPDX-License-Identifier: MPL-2.0
+(define (twice n v) (if (= n 0) v (twice (- n 1) (list v v))))
+(define m (make-map))
+(map-set! m 'name (twice 6 "text"))
+(map-set! m "same" (map-ref m 'name))
+(vector m (twice 3 (vector 1/2 'name)) (twice 2 car))

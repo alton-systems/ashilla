@@ -770,6 +770,15 @@ The gate also catches an `ensure` that is too small: the allocation is
 then refused as out of memory instead of going past the budget. The
 minimap's time didn't change (181 ms).
 
+**What crosses to the host** was a hole in it until 2026-12-30. `Data` is a
+tree, so a part the package shares is copied once for each place it is in,
+and the copy was neither charged nor bounded: a list doubled 22 times was
+charged 25 KB and took 0.9 s to hand over, and each doubling doubled that.
+Now the copy is charged through the gate as it is made, and burns fuel
+(`Copy` in `src/package.rs`). The attacks go to 2^63 items
+(`tests/attacks.rs`), and the fuzzers compare the size of every copy, on the
+host's side, with what the package had left.
+
 ### Working memory (phase 6a)
 
 A test written first, `tests/real_heap_peak.rs`, measures the real

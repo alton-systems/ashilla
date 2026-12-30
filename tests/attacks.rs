@@ -375,6 +375,156 @@ fn passing_authority_on_purpose_goes_through_the_host_and_is_recorded() {
     assert_eq!(w.host.reads(), 1);
 }
 
+// --- What a result costs the host ------------------------------------------------
+
+/// `v` inside `wrap`, which holds it twice, `depth` times over.
+fn doubled(depth: usize, start: &str, wrap: &str) -> String {
+    format!("(let loop ((i 0) (v {start})) (if (= i {depth}) v (loop (+ i 1) {wrap})))")
+}
+
+const WRAPS: [&str; 4] = [
+    "(list v v)",
+    "(vector v v)",
+    "(let ((m (make-map))) (map-set! m 1 v) (map-set! m 2 v) m)",
+    "(list (vector v) v)",
+];
+
+/// A few objects that share their parts are, copied for the host, 2^22 and
+/// more. The copy is charged, so it stops at the budget.
+#[test]
+fn a_shared_result_is_charged_as_the_copy_it_becomes() {
+    let mut w = world();
+    // The case that was found, at the default budget: it was charged 25 KB,
+    // and took 0.9 s in release.
+    let found = doubled(22, "1", "(list v v)");
+    assert_eq!(w.a.run(&found), Err(Error::OutOfMemory));
+    // The budget is what bounds the copy, so a small one is quicker to test.
+    w.a.set_memory_limit(4 << 20);
+    for wrap in WRAPS {
+        // Deep enough to nest 64 as far as it goes, and no further.
+        let deepest = if wrap.contains("(vector v) v") {
+            31
+        } else {
+            63
+        };
+        for depth in [22, 26, deepest] {
+            let src = doubled(depth, "'()", wrap);
+            let started = std::time::Instant::now();
+            assert_eq!(w.a.run(&src), Err(Error::OutOfMemory), "{src}");
+            // Milliseconds in release; the deepest would be 2^63 items.
+            assert!(started.elapsed().as_secs() < 10, "{src}");
+        }
+        // What is left is what there was: nothing of the copy stays.
+        let used = w.a.memory_used();
+        assert!(used < 1 << 20, "{wrap}: {used}");
+        // One that fits crosses whole, however it is shared.
+        let small = w.a.run(&doubled(8, "7", wrap)).unwrap();
+        assert_eq!(leaves(&small), 256, "{wrap}");
+    }
+}
+
+fn leaves(d: &Data) -> usize {
+    match d {
+        Data::List(xs) | Data::Vector(xs) => xs.iter().map(leaves).sum(),
+        Data::Map(entries) => entries.iter().map(|(_, v)| leaves(v)).sum(),
+        _ => 1,
+    }
+}
+
+/// The same through every way a value reaches the host.
+#[test]
+fn every_way_out_charges_the_copy() {
+    let mut w = world();
+    w.a.set_memory_limit(4 << 20);
+    let make = format!("(define (make) {})", doubled(30, "1", "(list v v)"));
+    w.a.run(&make).unwrap();
+    let make = w.a.function("make").unwrap();
+    assert_eq!(w.a.call("make", &[]), Err(Error::OutOfMemory));
+    assert_eq!(w.a.call_value(&make, &[]), Err(Error::OutOfMemory));
+    assert_eq!(w.a.reload("(define x 1) x"), Ok(Data::Int(1)));
+    let again = doubled(30, "1", "(list v v)");
+    assert_eq!(w.a.reload(&again), Err(Error::OutOfMemory));
+    assert_eq!(
+        ashilla::repl::eval(&again, &mut w.a),
+        Err(Error::OutOfMemory)
+    );
+    assert_eq!(w.a.run("(+ 1 1)"), Ok(Data::Int(2)));
+}
+
+/// What is shared needn't nest: one long text or name, many times.
+#[test]
+fn a_text_handed_over_many_times_is_charged_each_time() {
+    let mut w = world();
+    w.a.set_memory_limit(8 << 20);
+    let long = "(define s (let grow ((s \"x\") (n 0)) (if (= n 16) s (grow (string-append s s) (+ n 1)))))";
+    for what in [
+        "(make-vector 100000 s)",
+        "(make-vector 100000 (string->symbol s))",
+        "(make-vector 100000 (let ((m (make-map))) (map-set! m s 1) m))",
+        "(make-vector 100000 (make-vector 100000 0))",
+    ] {
+        assert_eq!(
+            w.a.run(&format!("{long} {what}")),
+            Err(Error::OutOfMemory),
+            "{what}"
+        );
+    }
+}
+
+/// Garbage doesn't take the room of a copy: it is collected on the way.
+#[test]
+fn a_copy_that_fits_without_the_garbage_is_made() {
+    let mut w = world();
+    w.a.set_memory_limit(1 << 20);
+    // 640 KiB of garbage, then a result whose copy is half the budget.
+    for what in [
+        "(make-vector 16000 1)",
+        "(make-vector 10 (make-vector 1600 \"a\"))",
+        "(let ((m (make-map))) (let loop ((i 0)) (when (< i 2500) (map-set! m i i) (loop (+ i 1)))) m)",
+        "(make-vector 3000 car)",
+    ] {
+        for _ in 0..3 {
+            let src = format!("(define (waste) (make-vector 40000 0) 0) (waste) {what}");
+            assert!(w.a.run(&src).is_ok(), "{what}");
+        }
+    }
+    let collections = w.a.collections();
+    w.a.gc_stress(true);
+    assert_eq!(
+        leaves(&w.a.run(&doubled(8, "\"s\"", "(list v v)")).unwrap()),
+        256
+    );
+    assert!(w.a.collections() > collections);
+}
+
+/// Copying burns fuel, stops at the interrupt, and pins nothing when it
+/// fails.
+#[test]
+fn a_copy_is_stopped_like_any_work() {
+    let mut w = world();
+    // Making it takes a few hundred instructions; the copy has 2^18 items.
+    let src = doubled(17, "car", "(list v v)");
+    w.a.set_fuel(100_000);
+    let before = w.a.memory_used();
+    assert_eq!(w.a.run(&src), Err(Error::OutOfFuel));
+    assert_eq!(
+        w.a.run(&doubled(12, "1", "(list v v)")).map(|d| leaves(&d)),
+        Ok(4096)
+    );
+    w.a.run("1").unwrap();
+    w.a.collect_garbage();
+    // 2^17 procedures would have been 2 MiB of pins.
+    assert!(w.a.memory_used() < before + (64 << 10));
+
+    w.a.set_fuel(u64::MAX);
+    w.a.set_memory_limit(usize::MAX);
+    let run = w.a.with_budget(std::time::Duration::from_millis(20), |p| {
+        p.run(&doubled(60, "1/2", "(vector v v)"))
+    });
+    assert_eq!(run.value, Err(Error::Interrupted));
+    assert!(run.interrupt_latency.unwrap().as_secs() < 5);
+}
+
 // --- Robustness ----------------------------------------------------------
 
 #[test]

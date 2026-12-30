@@ -4,7 +4,8 @@
 //! budgets: it returns a value or an error, never panics, never reports
 //! an internal error, never gives a rational that isn't in lowest
 //! terms, never says that a value was written where it wasn't, never goes
-//! over its memory budget, and the engine keeps working afterwards.
+//! over its memory budget, never hands the host a copy larger than what was
+//! left of it, and the engine keeps working afterwards.
 //!
 //! An input that is text is the source. One that isn't is a list of
 //! choices for the generator of `tests/fuzz_smoke.rs`, which makes a few
@@ -27,7 +28,10 @@ use libfuzzer_sys::fuzz_target;
 
 #[path = "../../tests/generate/mod.rs"]
 mod generate;
-use generate::{Gen, buffer_call, form, numbers_are_reduced, places_are_right};
+use generate::{
+    Gen, buffer_call, copy_is_within_its_charge, form, numbers_are_reduced, places_are_right,
+    shared,
+};
 
 const SETUP: &str = "(define buf (map-ref caps 'buffer)) (define own (map-ref caps 'own))";
 
@@ -42,8 +46,9 @@ fn chunks(data: &[u8], buffer_functions: &[String]) -> Vec<String> {
     }
     let mut g = Gen::Bytes(data);
     (0..1 + g.below(6))
-        .map(|_| match g.below(4) {
-            0 => form(&mut g, 4),
+        .map(|_| match g.below(12) {
+            0..3 => form(&mut g, 4),
+            3 => shared(&mut g),
             _ => {
                 let name = &buffer_functions[g.below(buffer_functions.len())];
                 buffer_call(&mut g, name)
@@ -79,6 +84,7 @@ fuzz_target!(|data: &[u8]| {
         assert!(!matches!(result, Err(Error::Internal(_))), "{result:?}");
         if let Ok(value) = &result {
             assert!(numbers_are_reduced(value), "{value}");
+            copy_is_within_its_charge(&p, value);
         }
         assert!(p.memory_used() <= LIMITS.memory);
         let (version, text) = host.buffer(id);

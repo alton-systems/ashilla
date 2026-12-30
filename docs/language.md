@@ -292,6 +292,12 @@ caught or lifted from inside:
 - **The interrupt.** The host can stop a call at any time, from
   another thread, such as when a command takes too long. The VM
   notices within 64 instructions, about a microsecond.
+- **What crosses to the host is charged too.** The host gets a copy, with
+  each shared part copied once for each place it is in: a list that holds
+  another twice, 22 times over, is 22 small lists here and 4 million items
+  there. The copy burns fuel and has to fit in the memory the package has
+  left, or the call ends with the same errors. It is the host's once it is
+  handed over, and the package gets the room back.
 - **Shapes.** Source can nest at most 200 deep, a call written in the
   source takes at most 65,535 arguments and a function at most 65,535
   variables, and data handed to the host nests at most 64 deep.
