@@ -868,13 +868,13 @@ impl State {
         if let Some(selections) = &selections {
             check_selections(&text, selections)?;
         }
-        let len = text.len();
         buf.selections = match selections {
             Some(selections) => selections,
+            // Where they were, or the nearest place before that there is.
             None => buf
                 .selections
                 .iter()
-                .map(|(a, h)| ((*a).min(len), (*h).min(len)))
+                .map(|(a, h)| (text.floor_char_boundary(*a), text.floor_char_boundary(*h)))
                 .collect(),
         };
         buf.text = text;
