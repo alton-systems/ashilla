@@ -184,3 +184,18 @@ fn a_revoked_buffer_capability_stops_editing() {
             .is_ok()
     );
 }
+
+#[test]
+fn an_edit_never_leaves_a_selection_inside_a_character() {
+    // Found by tests/fuzz_smoke.rs: the edit doesn't say where the
+    // selections land, and bytes 11 and 13 are in the middle of the new
+    // text's "ç" and "ã".
+    let mut w = world();
+    let id = w.host.new_buffer("é😀\r\nação");
+    w.host.set_selections(id, vec![(11, 11), (0, 13)]).unwrap();
+    w.a.grant("buffer", w.host.buffer_cap(id)).unwrap();
+    w.a.run(r#"(buffer-edit (buf) 0 (list (list 6 7 "é")))"#)
+        .unwrap();
+    assert_eq!(w.host.buffer(id).1, "é😀é\nação");
+    assert_eq!(w.host.selections(id), vec![(10, 10), (0, 12)]);
+}
