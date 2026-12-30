@@ -786,6 +786,10 @@ capability (`tests/capabilities.rs`), and the ways to forge or change one
 (`tests/constructors.rs`). The fuzzers call constructors, nested and shared,
 and check that no value of one gets into another package.
 
+The record of a run's calls (`Package::made`) is charged before it grows, 16
+bytes a call, and given back at the next call from the host. So a program
+that makes values for ever ends out of memory even if it keeps none.
+
 ### Working memory (phase 6a)
 
 A test written first, `tests/real_heap_peak.rs`, measures the real

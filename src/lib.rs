@@ -63,8 +63,8 @@ pub use host::{
 };
 pub use number::Ratio;
 pub use package::{
-    Budgeted, CapRef, DEFAULT_LIMITS, Data, Interrupt, Limits, Made, Opaque, Package, Watchdog,
-    delegate, transfer,
+    Budgeted, CapRef, DEFAULT_LIMITS, Data, Interrupt, Limits, Made, Making, Opaque, Package,
+    Watchdog, delegate, transfer,
 };
 
 pub use place::Place;

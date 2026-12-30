@@ -290,6 +290,7 @@ fn compiled_code_cannot_be_built_from_plain_vectors() {
                 crate::compile::Proto {{
                     name: \"f\".into(), nparams: 0, rest: false, frame_size: 0,
                     code: {code}, consts: {code}, quotes: {code}, protos: {code}, captures: {code},
+                    calls: {code}, placed: true,
                     {charge}
                 }}
             }}"

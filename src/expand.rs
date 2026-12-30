@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::compile::{CErr, Specials};
 use crate::heap::{Buf, Heap};
+use crate::place::At;
 use crate::reader::{Datum, MAX_DEPTH, Sym, make_list};
 
 /// A macro: its literals and its rules, kept as data, so charged like
@@ -204,7 +205,7 @@ impl Rules {
                         let tail = ft.cloned().unwrap_or(Datum::Nil);
                         let mut items = heap.buf();
                         items.extend_from_slice(rest)?;
-                        let rest = make_list(items, tail)?;
+                        let rest = make_list(items, tail, At::NOWHERE)?;
                         self.matches(tail_pattern, &rest, b, heap, budget)
                     }
                 }
@@ -312,7 +313,9 @@ impl Rules {
                     Some(t) => self.instantiate(t, b, renames, heap, budget, depth + 1)?,
                     None => Datum::Nil,
                 };
-                make_list(out, tail)?
+                // Not where the template was written: the compiler gives what
+                // it makes the place of the macro's use.
+                make_list(out, tail, At::NOWHERE)?
             }
             Datum::Vector(items) => Datum::Vector(
                 self.instantiate_seq(items, b, renames, heap, budget, depth)?

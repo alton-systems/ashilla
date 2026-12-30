@@ -8,7 +8,7 @@
 
 use std::sync::LazyLock;
 
-use ashilla::{Data, Made, Package, Place, transfer};
+use ashilla::{Data, Made, Package, Place, read_only, transfer};
 
 /// Where the choices come from.
 pub enum Gen<'a> {
@@ -243,6 +243,37 @@ pub fn made_values_stay_apart(value: &Data, other: &mut Package) -> usize {
 
 fn shown(made: &Made) -> Vec<String> {
     made.args.iter().map(Data::to_string).collect()
+}
+
+/// Panics unless every call of a constructor in the last run is at a list in
+/// the source, and every one in its result, `value`, is among them, or older.
+/// How many calls had a place.
+pub fn constructor_calls_are_right(p: &Package, value: Option<&Data>, sources: &[String]) -> usize {
+    let mut placed = 0;
+    // Enough of a loop's.
+    for call in p.made().take(200) {
+        if let Some(place) = call.place {
+            let text = &sources[place.source as usize - 1][place.start..place.end];
+            assert!(
+                text.starts_with(['(', '[']) && text.ends_with([')', ']']),
+                "{text:?}"
+            );
+            assert_eq!(read_only(text), Ok(1), "{text:?}");
+            placed += 1;
+        }
+    }
+    let mut made = Vec::new();
+    if let Some(value) = value {
+        gather_made(value, &mut made);
+    }
+    let first = p.made().next().map(|call| call.serial);
+    for m in made {
+        if let Some(i) = first.and_then(|first| m.serial.checked_sub(first)) {
+            let call = p.made().nth(i as usize).expect("a call for the value");
+            assert_eq!((call.name, call.serial), (&m.name[..], m.serial));
+        }
+    }
+    placed
 }
 
 /// Up to 200 of them: enough of a large result.

@@ -46,20 +46,32 @@ pub(crate) enum Datum {
 
 /// The items of a list or a vector of data: a charged buffer, shared.
 /// It can only be made from a [`Buf`], so every datum the reader, the
-/// expander or the compiler makes is charged while it lives.
+/// expander or the compiler makes is charged while it lives. With them,
+/// where the list was written, for the calls among them.
 #[derive(Clone)]
-pub(crate) struct Items(Rc<Buf<Datum>>);
+pub(crate) struct Items(Rc<(Buf<Datum>, At)>);
+
+impl Items {
+    pub(crate) fn new(items: Buf<Datum>, at: At) -> Items {
+        Items(Rc::new((items, at)))
+    }
+
+    /// Where the list was read; nowhere for one a macro's template made.
+    pub(crate) fn at(&self) -> At {
+        self.0.1
+    }
+}
 
 impl From<Buf<Datum>> for Items {
     fn from(items: Buf<Datum>) -> Items {
-        Items(Rc::new(items))
+        Items::new(items, At::NOWHERE)
     }
 }
 
 impl std::ops::Deref for Items {
     type Target = [Datum];
     fn deref(&self) -> &[Datum] {
-        &self.0
+        &self.0.0
     }
 }
 
@@ -92,8 +104,8 @@ impl Datum {
 }
 
 /// A list of `items` ending in `tail`, flattened if `tail` is itself a
-/// list.
-pub(crate) fn make_list(mut items: Buf<Datum>, tail: Datum) -> Result<Datum, OutOfMemory> {
+/// list, and written at `at`.
+pub(crate) fn make_list(mut items: Buf<Datum>, tail: Datum, at: At) -> Result<Datum, OutOfMemory> {
     let tail = match tail {
         Datum::Nil => None,
         Datum::List(more, t) => {
@@ -108,11 +120,11 @@ pub(crate) fn make_list(mut items: Buf<Datum>, tail: Datum) -> Result<Datum, Out
             None => Datum::Nil,
         }
     } else {
-        Datum::List(items.into(), tail)
+        Datum::List(Items::new(items, at), tail)
     })
 }
 
-/// The data in `src`, in order. Its strings and numbers get their places in
+/// The data in `src`, in order. Its strings, numbers and lists get their places in
 /// the source that is number `source` of the package; none if that is 0.
 pub(crate) fn read_all(src: &str, source: u32, heap: &mut Heap) -> RResult<Buf<Datum>> {
     let mut r = Reader {
@@ -277,7 +289,7 @@ impl Reader<'_> {
                         )));
                     }
                     self.i += 1;
-                    return Ok(make_list(items, tail)?);
+                    return Ok(make_list(items, tail, At::new(self.source, open, self.i))?);
                 }
                 Some(_) => {
                     let d = self.datum(heap, depth + 1)?;
@@ -285,7 +297,11 @@ impl Reader<'_> {
                 }
             }
         }
-        Ok(make_list(items, Datum::Nil)?)
+        Ok(make_list(
+            items,
+            Datum::Nil,
+            At::new(self.source, open, self.i),
+        )?)
     }
 
     fn string(&mut self) -> RResult<Datum> {

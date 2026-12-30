@@ -130,7 +130,7 @@ one an error is about. Code can't see it, and it changes nothing: two equal
 values are equal wherever they were written. Passing a value on keeps its
 place; computing one, even an equal one, gives a value with none. The
 [README](../README.md#where-a-value-was-written) has the functions a host
-calls.
+calls. Of calls, only a constructor's has a place.
 
 ### Constructors from the host
 
@@ -158,6 +158,9 @@ holds its name and its arguments. A host for music might give `times`:
   another.
 
 It takes the memory of a vector of its arguments, and a unit of fuel for each.
+The host can also ask which calls a run made and where each was written, to
+point at one whose value was lost. That record takes 16 bytes for each call,
+even when its value is gone, until the host calls the package again.
 
 ## Special forms
 
