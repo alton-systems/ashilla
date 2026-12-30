@@ -127,6 +127,26 @@ fn working_memory_stays_within_twice_the_budget() {
             "(map-keys m)",
         ),
         (
+            "a list doubled 40 times, copied for the host",
+            String::new(),
+            "(let loop ((i 0) (v 1)) (if (= i 40) v (loop (+ i 1) (list v v))))",
+        ),
+        (
+            "maps doubled 40 times, copied for the host",
+            String::new(),
+            "(let loop ((i 0) (v 1)) (if (= i 40) v (loop (+ i 1) (let ((m (make-map))) (map-set! m \"a\" v) (map-set! m 'b v) m))))",
+        ),
+        (
+            "a short text many times, copied for the host",
+            String::new(),
+            "(make-vector 60000 \"x\")",
+        ),
+        (
+            "a long text many times, copied for the host",
+            "(define s (make-string-of 60000))".into(),
+            "(make-vector 10000 s)",
+        ),
+        (
             "eval-in of a long source",
             long_source,
             "(eval-in '() src)",

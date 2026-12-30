@@ -186,12 +186,22 @@ impl Meter {
     }
 }
 
-/// A fixed amount charged for as long as this lives: a compiled
-/// function's own part. Only the heap makes one.
+/// An amount charged for as long as this lives: a compiled function's own
+/// part, or a copy being made for the host. Only the heap makes one.
 pub(crate) struct Charge {
     kind: Kind,
     bytes: usize,
     meter: Rc<Meter>,
+}
+
+impl Charge {
+    /// Charges `bytes` more, for `n` things of that size.
+    pub(crate) fn add(&mut self, n: usize, bytes: usize) -> Result<(), OutOfMemory> {
+        let more = n.checked_mul(bytes).ok_or(OutOfMemory)?;
+        self.meter.charge(self.kind, more)?;
+        self.bytes += more;
+        Ok(())
+    }
 }
 
 impl Drop for Charge {
@@ -501,6 +511,15 @@ impl Heap {
             bytes,
             meter: self.meter.clone(),
         })
+    }
+
+    /// The charge for a copy to be handed to the host: nothing yet.
+    pub(crate) fn copy_charge(&self) -> Charge {
+        Charge {
+            kind: Kind::Work,
+            bytes: 0,
+            meter: self.meter.clone(),
+        }
     }
 
     // --- Objects --------------------------------------------------------------

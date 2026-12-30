@@ -209,6 +209,58 @@ fn gather<'a>(
     }
 }
 
+/// Panics if the copy of a result that the host was given takes more than
+/// the package had left for it. The package still holds the result, so what
+/// it is charged now is what it was charged beside the copy.
+pub fn copy_is_within_its_charge(p: &Package, copy: &Data) {
+    let (bytes, left) = (bytes_inside(copy), p.memory_limit() - p.memory_used());
+    assert!(
+        bytes <= left,
+        "a copy of {bytes} bytes, where {left} were left"
+    );
+}
+
+/// The bytes `d` holds on the host's side, besides its own `Data`.
+pub fn bytes_inside(d: &Data) -> usize {
+    match d {
+        Data::Str(s) | Data::Sym(s) => s.capacity(),
+        Data::List(xs) | Data::Vector(xs) => {
+            xs.capacity() * size_of::<Data>() + xs.iter().map(bytes_inside).sum::<usize>()
+        }
+        Data::Map(entries) => {
+            entries.capacity() * size_of::<(Data, Data)>()
+                + entries
+                    .iter()
+                    .map(|(k, v)| bytes_inside(k) + bytes_inside(v))
+                    .sum::<usize>()
+        }
+        _ => 0,
+    }
+}
+
+/// A value that holds the one before it twice, again and again: a few
+/// objects for the package, and any number for the host.
+pub fn shared(g: &mut Gen) -> String {
+    let twice = pick(
+        g,
+        &[
+            "(list v v)",
+            "(vector v v)",
+            "(cons v (list v))",
+            "(let ((m (make-map))) (map-set! m 'a v) (map-set! m \"b\" v) m)",
+            "(list v (vector v \"text\" car))",
+        ],
+    );
+    let start = match g.below(4) {
+        0 => "car".to_string(),
+        1 => "\"text\"".to_string(),
+        2 => form(g, 2),
+        _ => format!("'{}", pick(g, ATOMS)),
+    };
+    let times = g.below(40);
+    format!("(let loop ((i 0) (v {start})) (if (< i {times}) (loop (+ i 1) {twice}) v))")
+}
+
 /// A balanced form: mostly well formed, so it reaches the compiler and
 /// the VM.
 pub fn form(g: &mut Gen, depth: usize) -> String {
