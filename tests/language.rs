@@ -339,9 +339,9 @@ fn inline_operators_behave_like_the_procedures() {
     assert_eq!(int(&mut p, "(add 2 3)"), 5);
     for (code, error) in [
         ("(add 9223372036854775807 1)", "+: integer overflow"),
-        ("(add 1 \"x\")", "+: expected an integer"),
+        ("(add 1 \"x\")", "+: expected a number"),
         ("(quotient 1 0)", "quotient"),
-        ("(less 1 'a)", "<: expected an integer"),
+        ("(less 1 'a)", "<: expected a number"),
     ] {
         let err = p.run(code).unwrap_err().to_string();
         assert!(err.contains(error), "{code}: {err}");

@@ -2,7 +2,7 @@
 
 //! Any source read, compiled and run in a fresh package with small
 //! budgets: it returns a value or an error, never panics, never reports
-//! an internal error, never goes over its memory budget, and the engine
+//! an internal error, never gives a rational that isn't in lowest terms, never goes over its memory budget, and the engine
 //! keeps working afterwards.
 //!
 //! An input that is text is the source. One that isn't is a list of
@@ -26,7 +26,7 @@ use libfuzzer_sys::fuzz_target;
 
 #[path = "../../tests/generate/mod.rs"]
 mod generate;
-use generate::{Gen, buffer_call, form};
+use generate::{Gen, buffer_call, form, numbers_are_reduced};
 
 const LIMITS: Limits = Limits {
     memory: 1 << 20,
@@ -70,6 +70,9 @@ fuzz_target!(|data: &[u8]| {
     for source in chunks {
         let result = p.run(&source);
         assert!(!matches!(result, Err(Error::Internal(_))), "{result:?}");
+        if let Ok(value) = &result {
+            assert!(numbers_are_reduced(value), "{value}");
+        }
         assert!(p.memory_used() <= LIMITS.memory);
         let (version, text) = host.buffer(id);
         assert_eq!(version as usize, host.history(id).len());

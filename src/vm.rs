@@ -40,6 +40,7 @@ use crate::heap::{
     Buf, CAP_BYTES, Code, FRAME_BYTES, Frames, HEADER, Heap, OutOfMemory, SLOT, Text, datum_bytes,
 };
 use crate::host::{CapId, Host};
+use crate::number::Num;
 use crate::reader::{Datum, ReadError, Sym, read_all};
 use crate::value::{Handle, Key, Obj, Upval, Value};
 
@@ -903,6 +904,7 @@ impl Machine {
             Datum::Nil => Value::Nil,
             Datum::Bool(b) => Value::Bool(*b),
             Datum::Int(n) => Value::Int(*n),
+            Datum::Ratio(r) => Value::Obj(self.heap.ratio(*r)?),
             Datum::Sym(s) => Value::Sym(self.heap.root(*s)),
             Datum::Str(s) => Value::Obj(self.heap.string(s.clone())?),
             Datum::List(items, tail) => {
@@ -986,6 +988,7 @@ impl Machine {
             Value::Cap(_) => out.push_str("#<capability>"),
             Value::Obj(h) => match self.heap.get(h) {
                 None => out.push_str("#<stale>"),
+                Some(Obj::Ratio(r)) => out.push_str(&r.to_string()),
                 Some(Obj::Str(s)) => {
                     out.push('"');
                     for c in s.chars() {
@@ -1083,17 +1086,18 @@ impl Machine {
     pub(crate) fn key(&self, v: Value, who: &str) -> Result<Key, Fault> {
         match v {
             Value::Bool(b) => Ok(Key::Bool(b)),
-            Value::Int(n) => Ok(Key::Int(n)),
+            Value::Int(n) => Ok(Key::Num(Num::Int(n))),
             Value::Sym(s) => Ok(Key::Sym(s)),
             Value::Obj(h) => match self.heap.get(h) {
+                Some(Obj::Ratio(r)) => Ok(Key::Num(Num::Ratio(*r))),
                 Some(Obj::Str(s)) => Ok(Key::Str(s.clone())),
                 _ => Err(Fault::Error(format!(
-                    "{who}: map keys are booleans, integers, symbols or strings, not {}",
+                    "{who}: map keys are booleans, numbers, symbols or strings, not {}",
                     self.brief(v)
                 ))),
             },
             _ => Err(Fault::Error(format!(
-                "{who}: map keys are booleans, integers, symbols or strings, not {}",
+                "{who}: map keys are booleans, numbers, symbols or strings, not {}",
                 self.brief(v)
             ))),
         }

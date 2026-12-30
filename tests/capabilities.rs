@@ -121,6 +121,7 @@ fn nothing_but_a_capability_works_as_one() {
     let mut w = world();
     for forged in [
         "0",
+        "0.5",
         "'fs",
         "\"fs\"",
         "(list (map-ref caps 'fs))",

@@ -6,7 +6,7 @@
 //! charged by one private function, [`Meter::charge`], before it is
 //! allocated:
 //!
-//! - objects: pairs, strings, vectors, maps, closures, upvalues, and
+//! - objects: pairs, rationals, strings, vectors, maps, closures, upvalues, and
 //!   the entries a map grows by;
 //! - symbols, names included, and the aliases macro expansion makes;
 //! - compiled code, for as long as anything holds it;
@@ -64,6 +64,7 @@ use std::rc::Rc;
 
 use crate::compile::Proto;
 use crate::host::CapId;
+use crate::number::Ratio;
 use crate::reader::Datum;
 use crate::value::{Key, Obj, Upval, Value};
 
@@ -539,6 +540,10 @@ impl Heap {
         self.object(HEADER, || Obj::Pair(car, cdr))
     }
 
+    pub(crate) fn ratio(&mut self, r: Ratio) -> Result<Handle, OutOfMemory> {
+        self.object(HEADER, || Obj::Ratio(r))
+    }
+
     /// A string. Given a `&str`, the text is copied only once it is
     /// charged; given an `Rc<str>`, it is shared.
     pub(crate) fn string<S>(&mut self, text: S) -> Result<Handle, OutOfMemory>
@@ -784,7 +789,7 @@ impl Heap {
                     push(&mut work, a);
                     push(&mut work, d);
                 }
-                Obj::Str(_) => {}
+                Obj::Str(_) | Obj::Ratio(_) => {}
                 Obj::Vector(xs) => xs.iter().for_each(|x| push(&mut work, x)),
                 Obj::Map(m) => m.values().for_each(|x| push(&mut work, x)),
                 Obj::Closure(_, upvals) => work.extend(upvals.iter()),
@@ -861,6 +866,7 @@ impl<T> DerefMut for Frames<T> {
 /// What materializing a datum is charged.
 pub(crate) fn datum_bytes(d: &Datum) -> usize {
     match d {
+        Datum::Ratio(_) => HEADER,
         Datum::Str(s) => HEADER + s.len(),
         Datum::List(items, tail) => {
             items.iter().map(|x| HEADER + datum_bytes(x)).sum::<usize>()

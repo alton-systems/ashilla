@@ -98,8 +98,8 @@ while writing this report were exactly that kind of bug.
   - package B declares `fs.read` and gets it as a capability value in
     `caps`, the map each of its chunks receives. It is never a global.
 - **The language** is a small Scheme:
-  - data: integers (no floats), strings, symbols, pairs, vectors, hash
-    maps, booleans;
+  - data: integers (no floats; exact rationals came on 2026-12-30),
+    strings, symbols, pairs, vectors, hash maps, booleans;
   - special forms: `define`, `lambda`, `let`, `let*`, `letrec`,
     named `let`, `if`, `cond`, `when`, `unless`, `and`, `or`, `begin`,
     `quote`, `set!` (on locals only), `define-syntax` with

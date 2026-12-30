@@ -12,6 +12,7 @@ pub(crate) const MAX_DEPTH: usize = 200;
 
 pub(crate) use crate::heap::Sym;
 use crate::heap::{Buf, Heap, OutOfMemory};
+use crate::number::{NotANumber, Num, Ratio};
 
 /// Why reading failed.
 #[derive(Debug)]
@@ -34,6 +35,7 @@ pub(crate) enum Datum {
     Nil,
     Bool(bool),
     Int(i64),
+    Ratio(Ratio),
     Str(Rc<str>),
     Sym(Sym),
     /// A non-empty list, and its tail if it is dotted.
@@ -340,16 +342,18 @@ fn atom(token: &str, at: usize, heap: &mut Heap) -> RResult<Datum> {
         _ if token.starts_with('#') => Err(ReadError::Syntax(format!(
             "unknown syntax {token} at byte {at}"
         ))),
-        _ => {
-            let digits = token.strip_prefix(['+', '-']).unwrap_or(token);
-            if !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()) {
-                token
-                    .parse::<i64>()
-                    .map(Datum::Int)
-                    .map_err(|_| ReadError::Syntax(format!("integer out of range: {token}")))
+        _ => match Num::parse(token) {
+            Ok(Num::Int(n)) => Ok(Datum::Int(n)),
+            Ok(Num::Ratio(r)) => Ok(Datum::Ratio(r)),
+            Err(NotANumber::Other) => Ok(Datum::Sym(heap.intern(token)?)),
+            Err(NotANumber::OutOfRange) => Err(ReadError::Syntax(if token.contains(['/', '.']) {
+                format!("number out of range: {token} at byte {at}")
             } else {
-                Ok(Datum::Sym(heap.intern(token)?))
-            }
-        }
+                format!("integer out of range: {token}")
+            })),
+            Err(NotANumber::ZeroDenominator) => Err(ReadError::Syntax(format!(
+                "a denominator can't be zero: {token} at byte {at}"
+            ))),
+        },
     }
 }

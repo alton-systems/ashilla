@@ -128,7 +128,7 @@ fn a_cannot_call_fs_read_by_name() {
         w.a.run(r#"(read-file (map-ref caps 'fs) "secret.txt")"#)
             .unwrap_err();
     assert!(err.to_string().contains("no key fs"), "{err}");
-    for forged in ["'fs", "0", "\"fs\"", "(make-map)", "caps"] {
+    for forged in ["'fs", "0", "1/2", "\"fs\"", "(make-map)", "caps"] {
         let err =
             w.a.run(&format!(r#"(read-file {forged} "secret.txt")"#))
                 .unwrap_err();

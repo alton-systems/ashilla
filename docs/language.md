@@ -46,12 +46,13 @@ for it.
 |---|---|---|
 | booleans | `#t` `#f` (`#true` `#false`) | only `#f` is false: `0` and `'()` are true |
 | integers | `42` `-7` | 64-bit. Overflow is an error, never a wrap or a bignum |
+| rationals | `1/3` `0.53` `-0.5` | exact: `0.53` is 53/100; see "Numbers" |
 | strings | `"line\n"` | immutable UTF-8, indexed by byte |
 | symbols | `'name` | interned per package |
 | the empty list | `'()` | |
 | pairs and lists | `(cons 1 '())`, `'(1 2 3)` | dotted pairs too: `'(1 . 2)` |
 | vectors | `#(1 2 3)`, `(make-vector 8 0)` | fixed length, mutable slots |
-| maps | `(make-map)` | keys are booleans, integers, symbols or strings, compared by content |
+| maps | `(make-map)` | keys are booleans, numbers, symbols or strings, compared by content |
 | procedures | `(lambda (x) x)`, `car` | |
 | capabilities | (none) | only the host makes them; see below |
 
@@ -60,20 +61,64 @@ There are no floats, no characters and no bignums. A string is bytes:
 `(substring s start end)` refuses to cut a character in two, and
 `(codes->string '(104 105))` builds a string from code points.
 
-`eq?` is identity, `equal?` compares structure (lists, vectors, maps,
-strings). `repr` gives any value's written form as a string.
+`eq?` is identity, but two equal numbers are always `eq?`; `equal?`
+compares structure (lists, vectors, maps, strings). `repr` gives any value's written form as a string.
 
-The base library: arithmetic (`+ - * quotient remainder modulo min max
+The base library: arithmetic (`+ - * / quotient remainder modulo min max
 abs`), comparison (`= < > <= >=`), bits (`bit-and bit-or bit-xor
 shift-left shift-right`), predicates (`null? pair? list? symbol?
-string? vector? map? procedure? boolean? number? capability? not`),
+string? vector? map? procedure? boolean? number? integer? capability?
+not`),
 lists (`cons car cdr list length reverse append list-ref map for-each
 filter fold`), vectors (`make-vector vector vector-ref vector-set!
 vector-length vector-fill! list->vector vector->list`), strings
 (`string-length string-ref substring string-append string=? string<?
-number->string string->number symbol->string string->symbol`), maps
+number->string number->decimal string->number symbol->string
+string->symbol`), maps
 (`make-map map-ref map-set! map-delete! map-has? map-keys
 map-count`), and `apply`, `error`, `raise`, `eval-in`.
+
+### Numbers
+
+A number is an integer or an exact rational, and nothing is ever rounded:
+
+```scheme
+(= (+ 0.1 0.2) 0.3)          ; => #t
+(/ 1 3)                      ; => 1/3
+(* 3 (/ 1 3))                ; => 1
+```
+
+- **Written** as a fraction, `1/3`, or a decimal, `0.53`, which is the
+  same number as `53/100`. Both need a digit on each side of the `/` or the
+  point, and take one sign, in front. `.5`, `5.` and `1e3` are names, not
+  numbers.
+- **One form each.** A rational is kept in lowest terms, with the sign on
+  the numerator, and one equal to an integer is that integer: `2/4` is
+  `1/2`, and `4/2` and `2.0` are `2`. `integer?` tells which it is;
+  `number?` is true of both.
+- **`/` is exact**, for integers too: `(/ 1 2)` is `1/2`, and `(/ x)` is
+  1/x. To divide and drop the rest, use `quotient`.
+- **`quotient`, `remainder` and `modulo` take rationals.** `quotient` says
+  how many times the second goes into the first, toward zero, always as an
+  integer; the others, what is left, with the sign of the first
+  (`remainder`) or of the second (`modulo`). For a time in bars, the bar is
+  `(quotient 7/2 1)`, which is 3, and the place in it `(modulo 7/2 1)`,
+  which is `1/2`.
+- **What counts or indexes is an integer**: bits, a vector's length, a
+  position in a list or a string.
+- **Overflow is an error.** The numerator and the denominator, in lowest
+  terms, are 64-bit each. A result that doesn't fit is never rounded, nor
+  is a sum on the way to one, in `(+ a b c)`. Adding fractions of
+  unrelated denominators gets there soon: 1/2, 1/3, 1/5 and so on through
+  the primes do with the sixteenth.
+- **Printed as a fraction**: `repr` and `number->string` give `"53/100"`,
+  which every rational has, and which says it is exact. `(number->decimal
+  0.53)` gives `"0.53"`, and `#f` for one whose decimal never ends, like
+  `1/3`. `string->number` reads both back, and gives `#f` for what isn't a
+  number or doesn't fit.
+
+A rational takes 64 bytes of the package's memory, where an integer takes
+none of its own, and arithmetic on it burns more fuel.
 
 ## Special forms
 

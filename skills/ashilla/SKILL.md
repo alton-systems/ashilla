@@ -84,11 +84,12 @@ at the top level) `try`. Procedures:
 
 | | |
 |---|---|
-| Integers | `+ - * quotient remainder modulo min max abs = < > <= >= bit-and bit-or bit-xor shift-left shift-right` |
+| Numbers | `+ - * / quotient remainder modulo min max abs = < > <= >= number->string string->number number->decimal` |
+| Integers only | `bit-and bit-or bit-xor shift-left shift-right` |
 | Tests | `null? pair? list? symbol? string? vector? map? procedure? boolean? number? integer? capability? not eq? equal?` |
 | Lists | `cons car cdr list length reverse append list-ref map for-each filter fold` |
 | Vectors | `make-vector vector vector-ref vector-set! vector-length vector-fill! list->vector vector->list` |
-| Strings | `string-length string-ref substring string-append string=? string<? number->string string->number symbol->string string->symbol codes->string repr` |
+| Strings | `string-length string-ref substring string-append string=? string<? symbol->string string->symbol codes->string repr` |
 | Maps | `make-map map-ref map-set! map-delete! map-has? map-keys map-count` |
 | Control | `apply error raise eval-in` |
 | With a capability | `read-file narrow buffer-read buffer-edit buffer-selections buffer-line-count buffer-line-of buffer-line buffer-open` |
@@ -118,14 +119,19 @@ at the top level) `try`. Procedures:
 
 - **`map-ref` has no `Option`.** A missing key is an error, unless you
   give a default.
-- **No floats.** `1.5` is read as a name. Scale to integers.
+- **No floats: `0.53` is exact**, the rational 53/100, and prints as
+  `53/100`; `(number->decimal x)` gives `"0.53"`, or `#f` if the decimal
+  never ends. Write `0.5`, not `.5` or `5e-1`, which are names.
+- **`(/ 7 2)` is `7/2`**, not 3. `quotient` drops the rest, and is what
+  gives an index.
 - **Vectors don't grow.** Collect in a list with `cons`, then `reverse`.
 - **No `return`, `break` or `?`.** The last expression is the value, a
   loop ends by not calling itself, and an error goes up by itself to the
   nearest `try`.
 - **`let` is parallel**: a binding can't see the one before it. `let*`
   can, as Rust's does.
-- **Overflow is an error** in every build, never a wrap.
+- **Overflow is an error** in every build, never a wrap; for a rational,
+  when its numerator or denominator, in lowest terms, passes 64 bits.
 - **Walking a whole text is slow**, dozens of times slower than Rust. Read
   the lines you need with `buffer-line-of`, `buffer-line` and
   `(buffer-read cap start end)`.
@@ -138,7 +144,10 @@ checks them.
 | Message | From | Fix |
 |---|---|---|
 | `unbound variable: cadr` | `(cadr '(1 2))` | It doesn't exist, or a `let` needs to be `let*`. |
-| `unbound variable: 1.5` | `(+ 1.5 1)` | Integers only. |
+| `unbound variable: .5` | `(+ .5 1)` | `0.5`: a digit on each side of the point. |
+| `expected an integer, got 3/2` | `(vector-ref (vector 1 2 3) (/ 3 2))` | `quotient` for an index. |
+| `rational overflow` | `(* 1/9223372036854775807 1/2)` | Use denominators that share factors. |
+| `number out of range` | `0.12345678901234567891` | Fewer digits. |
 | `not a procedure: 1` | `((+ 0 1))` | One pair of parentheses too many. |
 | `() is not an expression; write '()` | `(cons 1 ())` | Quote it. |
 | `a module's globals are immutable once it is loaded` | `(define n 1) (set! n 2)` | Keep it in `state`. |
