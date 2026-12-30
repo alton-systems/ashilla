@@ -506,3 +506,63 @@ fn numbers_made_to_be_slow_are_read_at_the_speed_of_text() {
         assert!(took < Duration::from_secs(2), "{number}: {took:?}");
     }
 }
+
+/// A name that looks like a number is still a name; the error for one that
+/// means nothing says how to write the number.
+#[test]
+fn a_name_that_looks_like_a_number_says_how_to_write_it() {
+    let zeros = format!(".{}1", "0".repeat(60));
+    for (name, number) in [
+        (".5", Some("0.5")),
+        ("-.5", Some("-0.5")),
+        ("+.5", Some("0.5")),
+        ("5.", Some("5")),
+        ("-5.", Some("-5")),
+        ("1e3", Some("1000")),
+        ("1E3", Some("1000")),
+        ("1e+3", Some("1000")),
+        ("1.5e3", Some("1500")),
+        ("1.2345e2", Some("123.45")),
+        ("5e-1", Some("0.5")),
+        ("-12.50e-3", Some("-0.0125")),
+        (".5e1", Some("5")),
+        ("007.e0", Some("7")),
+        ("0e0", Some("0")),
+        // Not a number, or not one that can be written.
+        ("x", None),
+        ("...x", None),
+        ("e3", None),
+        ("1e", None),
+        ("1e3x", None),
+        ("1e1.5", None),
+        ("1.2.3", None),
+        ("5x", None),
+        ("1/", None),
+        ("-/2", None),
+        ("1e19", None),
+        ("1e-19", None),
+        ("1e999999999", None),
+        ("1e-2147483648", None),
+        ("1e99999999999", None),
+        ("99999999999999999999.", None),
+        ("é.5", None),
+        (&zeros, None),
+    ] {
+        let want = match number {
+            Some(n) => format!("unbound variable: {name} (write {n})"),
+            None => format!("unbound variable: {name}"),
+        };
+        let mut p = package();
+        assert_eq!(p.run(name), Err(Error::Raised(want.clone())), "{name}");
+        // The compiler says it for `eval-in`.
+        let inside = format!("(try (eval-in '() \"{name}\") (lambda (e) e))");
+        assert_eq!(p.run(&inside), Ok(Data::str(&want)), "{name}");
+        // What it says to write is that number.
+        if let Some(n) = number {
+            p.run(n).unwrap();
+        }
+        // It is still a name one can use.
+        let defined = format!("(define {name} 'mine) {name}");
+        assert_eq!(p.run(&defined).unwrap().to_string(), "mine", "{name}");
+    }
+}
