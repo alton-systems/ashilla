@@ -53,12 +53,34 @@ A program with buffers, files and permissions of its own implements
 `panic = "unwind"` (the default), so that a bug in the VM ends the call and
 not your program.
 
+## Procedures of your own
+
+A constructor is a procedure you name. A call of it runs none of your code:
+it makes a value that the program can pass around, and neither open nor
+change. You read it in the result:
+
+```rust
+use ashilla::{DEFAULT_LIMITS, Data, Host, Package};
+
+let mut package = Package::new("score", &[], &Host::new("."), DEFAULT_LIMITS).unwrap();
+package.constructor("times", 2..=2).unwrap();  // it takes two arguments
+package.constructor("bars", 1..).unwrap();     // it takes one or more
+let song = package.run(r#"(bars "o . ." (times 4 "x . o ."))"#).unwrap();
+let Data::Made(bars) = song else { panic!() };
+let Data::Made(times) = &bars.args[1] else { panic!() };
+assert_eq!((times.name.as_str(), &times.args[0]), ("times", &Data::Int(4)));
+assert!(times.serial < bars.serial);           // one number for each call
+```
+
+Check the arguments yourself: Ashilla checks only how many there are.
+
 ## Where a value was written
 
 A string or a number that was read from source keeps the place it was read
 from, through `define`, `let`, calls and lists. A program can't see it. The
-host asks for it, by the position of the value in the last result, or for the
-value the last error is about:
+host asks for it, by the position of the value in the last result (in a
+constructor's value, that of the argument), or for the value the last error
+is about:
 
 ```rust
 use ashilla::{Data, Host, Package};

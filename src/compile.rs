@@ -170,7 +170,7 @@ pub(crate) enum Mode {
     /// The base library itself.
     Prelude,
     /// `eval-in`: only its parameters and the base library are
-    /// visible, and its `define`s are local.
+    /// visible, not the host's constructors, and its `define`s are local.
     Isolated,
 }
 
@@ -236,7 +236,7 @@ impl Specials {
         })
     }
 
-    fn reserved(&self, s: Sym) -> bool {
+    pub(crate) fn reserved(&self, s: Sym) -> bool {
         self.table.contains_key(&s)
             || [
                 self.else_,
@@ -708,7 +708,10 @@ impl<'m> Compiler<'m> {
             Mode::Module => e.op(Op::Global(self.slots.get_or_add(g)))?,
             Mode::Prelude => e.op(Op::Base(self.slots.get_or_add(g)))?,
             Mode::Isolated => match self.slots.get(g) {
-                Some(slot) if matches!(self.base.get(slot as usize), Some(Some(_))) => {
+                Some(slot)
+                    if matches!(self.base.get(slot as usize),
+                        Some(Some(v)) if !matches!(v, Value::Constructor(_))) =>
+                {
                     e.op(Op::Base(slot))?
                 }
                 _ => {

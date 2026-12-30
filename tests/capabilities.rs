@@ -215,6 +215,59 @@ fn no_procedure_reaches_into_a_closure() {
     assert_eq!(w.host.reads(), 0);
 }
 
+/// The same for a value of a constructor that was called with one: there is
+/// no way back to an argument, a capability or not.
+#[test]
+fn no_procedure_opens_what_a_constructor_made() {
+    let mut w = world();
+    w.b.constructor("sealed", 1..).unwrap();
+    let names: Vec<String> =
+        w.b.base_names()
+            .into_iter()
+            .filter(|n| n != "eval-in")
+            .collect();
+    let mut probes = Vec::new();
+    for n in &names {
+        for args in [
+            "s",
+            "s s",
+            "s 0",
+            "0 s",
+            "s s s",
+            "s 0 0",
+            "(make-map) s s",
+            "s '(0)",
+            "(lambda (x) x) s",
+            "(lambda (a b) b) 0 s",
+        ] {
+            probes.push(format!(
+                "(try (let ((got ({n} {args}))) (or (capability? got) (equal? got \"inside\"))) (lambda (e) #f))"
+            ));
+        }
+    }
+    let code = format!(
+        "(let ((s (sealed (map-ref caps 'fs) \"inside\"))) (list {}))",
+        probes.join(" ")
+    );
+    let Data::List(results) = w.b.run(&code).unwrap() else {
+        panic!("not a list");
+    };
+    for (probe, got) in probes.iter().zip(results) {
+        assert_eq!(got, Data::Bool(false), "{probe}");
+    }
+    assert_eq!(w.host.reads(), 0);
+
+    // The host sees what it was called with, as it would in a list, and the
+    // capability is still only this package's.
+    let made = w.b.run("(sealed (map-ref caps 'fs))").unwrap();
+    let Data::Made(inside) = &made else {
+        panic!("{made}");
+    };
+    assert!(matches!(inside.args[..], [Data::Cap(_)]));
+    assert!(w.a.call("list", &inside.args).is_err());
+    assert!(ashilla::transfer(&made).is_err());
+}
+
 #[test]
 fn code_b_runs_with_a_narrowed_capability_stays_narrow() {
     let mut w = world();

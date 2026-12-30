@@ -73,7 +73,7 @@ fn the_live_heap_stays_within_twice_what_is_charged() {
          (loop (+ i 1) (cons (eval-in '() \"(lambda () '({}))\") l)))",
         "\\\"ab\\\" 7 1/3 ".repeat(300)
     );
-    let rows: [(&str, &str); 11] = [
+    let rows: [(&str, &str); 13] = [
         (
             "pairs",
             "(let loop ((l '())) (map-set! state 'l l) (loop (cons 1 l)))",
@@ -99,6 +99,15 @@ fn the_live_heap_stays_within_twice_what_is_charged() {
             "(let loop ((l '())) (map-set! state 'l l) (loop (cons \"abcd\" l)))",
         ),
         ("quoted strings and numbers in kept procedures", &quoted),
+        (
+            "values of a constructor, one inside another",
+            "(let loop ((v (made-of-two 0 0))) (map-set! state 'v v) (loop (made-of-two v v)))",
+        ),
+        (
+            "values of a constructor, of nothing and of many",
+            "(let loop ((l '())) (map-set! state 'l l) \
+             (loop (cons (made-of-any) (cons (made-of-any 1 2 3 4 5 6 7 8) l))))",
+        ),
         (
             "map entries",
             "(let ((m (make-map))) (map-set! state 'm m) (let loop ((i 0)) (map-set! m i i) (loop (+ i 1))))",
@@ -133,6 +142,8 @@ fn the_live_heap_stays_within_twice_what_is_charged() {
             },
         )
         .unwrap();
+        p.constructor("made-of-any", ..).unwrap();
+        p.constructor("made-of-two", 2..=2).unwrap();
         let outcome = p.run(fill);
         assert!(
             matches!(outcome, Err(ashilla::Error::OutOfMemory)),

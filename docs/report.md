@@ -779,6 +779,13 @@ Now the copy is charged through the gate as it is made, and burns fuel
 (`tests/attacks.rs`), and the fuzzers compare the size of every copy, on the
 host's side, with what the package had left.
 
+**What a constructor makes** (2026-12-30) is an object like a vector: it is
+charged for its arguments before it is made, and goes through the same copy.
+The attacks try every procedure of the base library on one that holds a
+capability (`tests/capabilities.rs`), and the ways to forge or change one
+(`tests/constructors.rs`). The fuzzers call constructors, nested and shared,
+and check that no value of one gets into another package.
+
 ### Working memory (phase 6a)
 
 A test written first, `tests/real_heap_peak.rs`, measures the real

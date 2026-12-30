@@ -3,6 +3,7 @@
 //! A package as the host sees it: one engine, its limits, and the
 //! values that cross between it and the host.
 
+use std::ops::{Bound, RangeBounds};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -50,6 +51,21 @@ pub enum Data {
     Map(Vec<(Data, Data)>),
     Cap(CapRef),
     Procedure(Opaque),
+    /// What a constructor of the host's made ([`Package::constructor`]). It
+    /// can't be passed to a package, not even back to its own.
+    Made(Box<Made>),
+}
+
+/// A call of a constructor, as the package wrote it down.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Made {
+    /// The constructor's name.
+    pub name: String,
+    /// What it was called with. Only their number was checked.
+    pub args: Vec<Data>,
+    /// The call's number among those of this package, which grows with each.
+    /// Two copies of one value have the same one, and two calls never do.
+    pub serial: u64,
 }
 
 impl Data {
@@ -136,6 +152,7 @@ impl std::fmt::Display for Data {
             Data::Map(entries) => write!(f, "#<map of {}>", entries.len()),
             Data::Cap(_) => f.write_str("#<capability>"),
             Data::Procedure(_) => f.write_str("#<procedure>"),
+            Data::Made(made) => write!(f, "#<{}>", made.name),
         }
     }
 }
@@ -240,6 +257,31 @@ impl Package {
         Ok(())
     }
 
+    /// Gives the package a procedure called `name` that takes `args`
+    /// arguments (`2..=2`, `1..`) and only writes the call down. It returns a
+    /// new value that the package can pass around, and neither open nor
+    /// change; the host gets it as a [`Made`], in a result. No code of the
+    /// host's runs, and no authority comes with it.
+    ///
+    /// Call it before the source that uses it runs. The name is there after
+    /// a reload too. A module may define the same name for itself, as it may
+    /// one of the base library's; code in `eval-in` doesn't see it.
+    pub fn constructor(&mut self, name: &str, args: impl RangeBounds<usize>) -> Result<(), Error> {
+        let least = match args.start_bound() {
+            Bound::Included(n) => *n,
+            Bound::Excluded(n) => n.saturating_add(1),
+            Bound::Unbounded => 0,
+        };
+        let (least, most) = match args.end_bound() {
+            Bound::Included(n) => (least, Some(*n)),
+            // `..0` holds nothing, and neither does this.
+            Bound::Excluded(0) => (1, Some(0)),
+            Bound::Excluded(n) => (least, Some(n - 1)),
+            Bound::Unbounded => (least, None),
+        };
+        self.m.add_constructor(name, least, most)
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -290,7 +332,8 @@ impl Package {
 
     /// Where a string or a number of the last result was written: the
     /// one at `path`, a position in each list, vector or map on the way to
-    /// it, as they are in the [`Data`] (in a map, the value of that entry).
+    /// it, as they are in the [`Data`] (in a map, the value of that entry; in
+    /// what a constructor made, the argument).
     /// `&[]` is the result itself.
     ///
     /// A value keeps its place through `define`, `let`, calls and lists.
@@ -306,7 +349,8 @@ impl Package {
         self.m.at(v).place()
     }
 
-    /// Item `i` of a list or a vector, or the value of entry `i` of a map.
+    /// Item `i` of a list or a vector, the value of entry `i` of a map, or
+    /// argument `i` of a constructor.
     fn child(&self, mut v: Value, i: usize) -> Option<Value> {
         let get = |v| match v {
             Value::Obj(h) => self.m.heap.get(h),
@@ -314,6 +358,7 @@ impl Package {
         };
         match get(v)? {
             Obj::Vector(xs) => xs.get(i).copied(),
+            Obj::Made { args, .. } => args.get(i).copied(),
             Obj::Map(map) => {
                 let mut entries: Vec<(&Key, &Value)> = map.iter().collect();
                 entries.sort_by_key(|(k, _)| *k);
@@ -431,7 +476,7 @@ impl Package {
             .base
             .iter()
             .enumerate()
-            .filter(|(_, v)| v.is_some())
+            .filter(|(_, v)| !matches!(v, None | Some(Value::Constructor(_))))
             .filter_map(|(slot, _)| self.m.slots.names.get(slot))
             .map(|s| self.m.heap.name(*s).to_string())
             .collect();
@@ -565,6 +610,11 @@ impl Package {
                     .copied()
                     .ok_or_else(|| Error::Host("not a procedure the host holds".into()))?
             }
+            Data::Made(_) => {
+                return Err(Error::Host(format!(
+                    "{d} can't go into a package: it only comes out of one"
+                )));
+            }
         })
     }
 }
@@ -690,7 +740,7 @@ impl Copy<'_> {
                     local,
                 }));
             }
-            Value::Builtin(_) => return self.procedure(v),
+            Value::Builtin(_) | Value::Constructor(_) => return self.procedure(v),
             Value::Obj(h) => h,
         };
         match self.m.heap.get(h) {
@@ -720,6 +770,28 @@ impl Copy<'_> {
                     items.push(self.value(xs[i], depth + 1)?);
                 }
                 Ok(Data::Vector(items))
+            }
+            Some(Obj::Made {
+                constructor,
+                serial,
+                args,
+            }) => {
+                let (constructor, serial, n) = (*constructor, *serial, args.len());
+                self.grow(1, size_of::<Made>())?;
+                let name = self.m.constructor_name(constructor);
+                let name = self.text(&name)?;
+                let mut items = self.items(n)?;
+                for i in 0..n {
+                    let Some(Obj::Made { args, .. }) = self.m.heap.get(h) else {
+                        return Err(Error::Internal("a made value went away".into()));
+                    };
+                    items.push(self.value(args[i], depth + 1)?);
+                }
+                Ok(Data::Made(Box::new(Made {
+                    name,
+                    args: items,
+                    serial,
+                })))
             }
             Some(Obj::Map(map)) => {
                 let n = map.len();
@@ -797,14 +869,15 @@ pub fn delegate(from: &Package, cap: &Data, to: &mut Package) -> Result<Data, St
 }
 
 /// The host's rule for anything else that crosses between packages:
-/// plain data, copied. Capabilities and procedures are refused.
+/// plain data, copied. Capabilities, procedures and what a constructor made
+/// are refused.
 pub fn transfer(value: &Data) -> Result<Data, String> {
     fn check(d: &Data, depth: usize) -> Result<(), String> {
         if depth > 64 {
             return Err("too deep".into());
         }
         match d {
-            Data::Cap(_) | Data::Procedure(_) => Err(format!(
+            Data::Cap(_) | Data::Procedure(_) | Data::Made(_) => Err(format!(
                 "only plain data crosses between packages, not a {}",
                 kind(d)
             )),
@@ -824,6 +897,7 @@ fn kind(d: &Data) -> &'static str {
     match d {
         Data::Cap(_) => "capability",
         Data::Procedure(_) => "procedure",
+        Data::Made(_) => "constructed value",
         Data::Map(_) => "map",
         Data::List(_) => "list",
         Data::Vector(_) => "vector",

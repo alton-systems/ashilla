@@ -496,7 +496,8 @@ fn is_map(m: &mut Machine, a: &[Value]) -> R {
 }
 fn is_procedure(m: &mut Machine, a: &[Value]) -> R {
     pred(a, "procedure?", |v| {
-        matches!(v, Value::Builtin(_)) || obj_is(m, v, |o| matches!(o, Obj::Closure(..)))
+        matches!(v, Value::Builtin(_) | Value::Constructor(_))
+            || obj_is(m, v, |o| matches!(o, Obj::Closure(..)))
     })
 }
 fn is_boolean(_: &mut Machine, a: &[Value]) -> R {

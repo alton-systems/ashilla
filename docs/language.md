@@ -55,6 +55,7 @@ for it.
 | maps | `(make-map)` | keys are booleans, numbers, symbols or strings, compared by content |
 | procedures | `(lambda (x) x)`, `car` | |
 | capabilities | (none) | only the host makes them; see below |
+| made values | (none) | what a host's constructor returns; see below |
 
 There are no floats, no characters and no bignums. A string is bytes:
 `(string-ref s i)` returns the byte at `i` as an integer,
@@ -130,6 +131,33 @@ values are equal wherever they were written. Passing a value on keeps its
 place; computing one, even an equal one, gives a value with none. The
 [README](../README.md#where-a-value-was-written) has the functions a host
 calls.
+
+### Constructors from the host
+
+A host may give a package procedures of its own, called **constructors**. One
+only writes its call down: it runs nothing, and returns a new value that
+holds its name and its arguments. A host for music might give `times`:
+
+```scheme fragment
+(define twice (times 2 "x . o ."))       ; prints as #<times>
+(list twice twice (times 2 "x . o ."))   ; the first two are the same one
+```
+
+- **It can't be opened or changed.** There is no way back to the arguments,
+  and no other way to make one. It isn't a key of a map. `eq?` and `equal?`
+  say only whether two are the same one: two calls never are.
+- **Only the number of arguments is checked when it is called.** Whether they
+  make sense, the host says later, when the call has ended. So `try` catches
+  `times: expected 2 argument(s), got 1`, and not a `times` of a wrong
+  pattern.
+- **An argument that can change still can.** A vector or a map given to one
+  isn't copied until the result crosses to the host.
+- **It is a name like one of the base library's.** A module may define it
+  again for itself. `eval-in` doesn't show it, unless it is in the bindings.
+- **It stays in its package.** It gives no authority, and doesn't cross to
+  another.
+
+It takes the memory of a vector of its arguments, and a unit of fuel for each.
 
 ## Special forms
 
