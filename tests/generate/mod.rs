@@ -8,6 +8,8 @@
 
 use std::sync::LazyLock;
 
+use ashilla::Data;
+
 /// Where the choices come from.
 pub enum Gen<'a> {
     Random(u64),
@@ -63,6 +65,9 @@ const ATOMS: &[&str] = &[
     "1",
     "-1",
     "9223372036854775807",
+    "1/2",
+    "-0.25",
+    "1/9223372036854775807",
     "#t",
     "#f",
     "\"s\"",
@@ -103,12 +108,58 @@ pub fn pick<'a>(g: &mut Gen, from: &[&'a str]) -> &'a str {
     from[g.below(from.len())]
 }
 
+/// A number as the reader may find it: a fraction, a decimal, or what
+/// only looks like one. Its parts are small, at the limit of 64 bits, or
+/// past it.
+pub fn number(g: &mut Gen) -> String {
+    const PARTS: &[&str] = &[
+        "0",
+        "1",
+        "2",
+        "3",
+        "10",
+        "00625",
+        "4611686018427387904",
+        "7540113804746346429",
+        "9223372036854775807",
+        "9223372036854775808",
+        "99999999999999999999999",
+        "",
+    ];
+    let sign = pick(g, &["", "", "-", "+"]);
+    let point = pick(g, &["/", "."]);
+    let (a, b) = (pick(g, PARTS), pick(g, PARTS));
+    format!("{sign}{a}{point}{b}")
+}
+
+/// Whether every rational in `d` is in its one form: in lowest terms, and
+/// no integer.
+pub fn numbers_are_reduced(d: &Data) -> bool {
+    match d {
+        Data::Ratio(r) => {
+            let (mut a, mut b) = (r.numerator().unsigned_abs(), r.denominator() as u64);
+            while b != 0 {
+                (a, b) = (b, a % b);
+            }
+            r.denominator() > 1 && a == 1
+        }
+        Data::List(xs) | Data::Vector(xs) => xs.iter().all(numbers_are_reduced),
+        Data::Map(entries) => entries
+            .iter()
+            .all(|(k, v)| numbers_are_reduced(k) && numbers_are_reduced(v)),
+        _ => true,
+    }
+}
+
 /// A balanced form: mostly well formed, so it reaches the compiler and
 /// the VM.
 pub fn form(g: &mut Gen, depth: usize) -> String {
     if depth == 0 || g.below(3) == 0 {
-        let words = if g.below(3) == 0 { builtins() } else { ATOMS };
-        return pick(g, words).to_string();
+        return match g.below(6) {
+            0 | 1 => pick(g, builtins()).to_string(),
+            2 => number(g),
+            _ => pick(g, ATOMS).to_string(),
+        };
     }
     let head = match g.below(3) {
         0 => pick(g, HEADS).to_string(),

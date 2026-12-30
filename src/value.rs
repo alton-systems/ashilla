@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 pub(crate) use crate::heap::Handle;
 use crate::heap::{Code, ENTRY, Sym};
+use crate::number::{Num, Ratio};
 
 /// A value. Copy, 16 bytes; everything larger lives in the heap.
 ///
@@ -29,6 +30,8 @@ pub(crate) enum Value {
 /// only the heap changes one in place (`crate::heap`).
 pub(crate) enum Obj {
     Pair(Value, Value),
+    /// A rational that isn't an integer. Immutable.
+    Ratio(Ratio),
     /// Immutable text.
     Str(Rc<str>),
     Vector(Vec<Value>),
@@ -57,7 +60,7 @@ pub(crate) enum Upval {
 #[derive(Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub(crate) enum Key {
     Bool(bool),
-    Int(i64),
+    Num(Num),
     Sym(Sym),
     Str(Rc<str>),
 }

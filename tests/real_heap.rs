@@ -68,10 +68,18 @@ fn the_live_heap_stays_within_twice_what_is_charged() {
          (loop (+ i 1) (cons (eval-in '() \"(lambda () (vector {}))\") l)))",
         numbers.join(" ")
     );
-    let rows: [(&str, &str); 7] = [
+    let rows: [(&str, &str); 9] = [
         (
             "pairs",
             "(let loop ((l '())) (map-set! state 'l l) (loop (cons 1 l)))",
+        ),
+        (
+            "rationals",
+            "(let loop ((l '()) (x 1/3)) (map-set! state 'l l) (loop (cons x l) (- 1 x)))",
+        ),
+        (
+            "map entries with rational keys",
+            "(let ((m (make-map))) (map-set! state 'm m) (let loop ((i 1)) (map-set! m (/ 1 i) i) (loop (+ i 1))))",
         ),
         (
             "8-slot vectors",

@@ -94,6 +94,16 @@ fn working_memory_stays_within_twice_the_budget() {
         ),
         ("reverse", big_list.into(), "(reverse l)"),
         ("apply", big_list.into(), "(apply + l)"),
+        (
+            "+ on many rationals",
+            "(define l (let loop ((i 0) (acc '())) (if (= i 10000) acc (loop (+ i 1) (cons 1/3 (cons -1/3 acc))))))".into(),
+            "(apply + l)",
+        ),
+        (
+            "map-keys of a large map with rational keys",
+            "(define m (make-map)) (let loop ((i 1)) (when (< i 15000) (map-set! m (/ 1 i) i) (loop (+ i 1))))".into(),
+            "(map-keys m)",
+        ),
         ("list->vector", big_list.into(), "(list->vector l)"),
         (
             "equal? on two long lists",

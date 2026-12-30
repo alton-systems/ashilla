@@ -22,6 +22,7 @@
 //! None gives access to an environment, a frame, a global table or
 //! the host: there is nothing to climb with.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::rc::Rc;
@@ -30,6 +31,7 @@ use crate::compile::Mode;
 use crate::error::Error;
 use crate::heap::{Buf, CAP_BYTES, HEADER, SLOT, SYM_BYTES, Text};
 use crate::host::{CapId, LineAnswer, LineQuery, Reply, Request};
+use crate::number::{Num, Ratio};
 use crate::reader::{ReadError, read_all};
 use crate::value::{Handle, Key, Obj, Value};
 use crate::vm::{Fault, Machine};
@@ -53,12 +55,12 @@ macro_rules! builtins {
 }
 
 builtins! {
-    "+" => add, "-" => sub, "*" => mul, "quotient" => quotient, "remainder" => remainder,
+    "+" => add, "-" => sub, "*" => mul, "/" => div, "quotient" => quotient, "remainder" => remainder,
     "modulo" => modulo, "=" => num_eq, "<" => lt, ">" => gt, "<=" => le, ">=" => ge,
     "min" => min, "max" => max, "abs" => abs,
     "bit-and" => bit_and, "bit-or" => bit_or, "bit-xor" => bit_xor,
     "shift-left" => shift_left, "shift-right" => shift_right,
-    "number?" => is_number, "integer?" => is_number, "null?" => is_null, "pair?" => is_pair,
+    "number?" => is_number, "integer?" => is_integer, "null?" => is_null, "pair?" => is_pair,
     "list?" => is_list, "symbol?" => is_symbol, "string?" => is_string, "vector?" => is_vector,
     "map?" => is_map, "procedure?" => is_procedure, "boolean?" => is_boolean,
     "capability?" => is_capability, "not" => not, "eq?" => eq, "equal?" => equal,
@@ -69,7 +71,8 @@ builtins! {
     "vector-set!" => vector_set, "vector-length" => vector_length, "vector-fill!" => vector_fill,
     "string-length" => string_length, "string-ref" => string_ref, "substring" => substring,
     "string-append" => string_append, "string=?" => string_eq, "string<?" => string_lt,
-    "number->string" => number_to_string, "string->number" => string_to_number,
+    "number->string" => number_to_string, "number->decimal" => number_to_decimal,
+    "string->number" => string_to_number,
     "symbol->string" => symbol_to_string, "string->symbol" => string_to_symbol,
     "codes->string" => codes_to_string, "repr" => repr,
     "make-map" => make_map, "map-ref" => map_ref, "map-set!" => map_set,
@@ -129,6 +132,27 @@ fn index(m: &Machine, v: Value, len: usize, who: &str) -> Result<usize, Fault> {
 
 fn overflow(who: &str) -> Fault {
     Fault::Error(format!("{who}: integer overflow"))
+}
+
+/// The rational `v` is, if it is one and not an integer.
+fn ratio(m: &Machine, v: Value) -> Option<Ratio> {
+    match v {
+        Value::Obj(h) => match m.heap.get(h) {
+            Some(Obj::Ratio(r)) => Some(*r),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn num(m: &Machine, v: Value, who: &str) -> Result<Num, Fault> {
+    if let Value::Int(n) = v {
+        return Ok(Num::Int(n));
+    }
+    match ratio(m, v) {
+        Some(r) => Ok(Num::Ratio(r)),
+        None => fail(format!("{who}: expected a number, got {}", m.brief(v))),
+    }
 }
 
 /// The pair `v`, or an error naming `who`.
@@ -194,132 +218,191 @@ fn vector_of(m: &Machine, v: Value, who: &str) -> Result<usize, Fault> {
 
 // --- Numbers ---------------------------------------------------------
 
-fn fold_ints(
-    m: &mut Machine,
-    args: &[Value],
-    who: &str,
-    start: i64,
-    f: fn(i64, i64) -> Option<i64>,
-) -> R {
+fn fold_ints(m: &mut Machine, args: &[Value], who: &str, start: i64, f: fn(i64, i64) -> i64) -> R {
     m.burn(args.len() as u64)?;
     let mut acc = start;
     for v in args {
-        acc = f(acc, int(m, *v, who)?).ok_or_else(|| overflow(who))?;
+        acc = f(acc, int(m, *v, who)?);
     }
     val(Value::Int(acc))
 }
 
+/// What one operation on a rational burns, besides the one of any: its
+/// work is finding a common divisor.
+const RATIO_FUEL: u64 = 32;
+
+/// `f(a, b)`, or the error that it overflowed.
+fn operate(
+    m: &mut Machine,
+    who: &str,
+    f: fn(Num, Num) -> Option<Num>,
+    a: Num,
+    b: Num,
+) -> Result<Num, Fault> {
+    if let (Num::Int(_), Num::Int(_)) = (a, b) {
+        return f(a, b).ok_or_else(|| overflow(who));
+    }
+    m.burn(RATIO_FUEL)?;
+    f(a, b).ok_or_else(|| {
+        Fault::Error(format!(
+            "{who}: rational overflow: the numerator or the denominator doesn't fit in 64 bits"
+        ))
+    })
+}
+
+fn fold_nums(
+    m: &mut Machine,
+    args: &[Value],
+    who: &str,
+    start: Num,
+    f: fn(Num, Num) -> Option<Num>,
+) -> Result<Num, Fault> {
+    m.burn(args.len() as u64)?;
+    let mut acc = start;
+    for v in args {
+        let x = num(m, *v, who)?;
+        acc = operate(m, who, f, acc, x)?;
+    }
+    Ok(acc)
+}
+
+/// The value of a number. A rational takes room in the heap.
+fn number(m: &mut Machine, n: Num) -> R {
+    val(match n {
+        Num::Int(n) => Value::Int(n),
+        Num::Ratio(r) => {
+            m.ensure(HEADER)?;
+            Value::Obj(m.heap.ratio(r)?)
+        }
+    })
+}
+
 fn add(m: &mut Machine, a: &[Value]) -> R {
-    fold_ints(m, a, "+", 0, i64::checked_add)
+    let sum = fold_nums(m, a, "+", Num::Int(0), Num::add)?;
+    number(m, sum)
 }
 
 fn mul(m: &mut Machine, a: &[Value]) -> R {
-    fold_ints(m, a, "*", 1, i64::checked_mul)
+    let product = fold_nums(m, a, "*", Num::Int(1), Num::mul)?;
+    number(m, product)
 }
 
 fn sub(m: &mut Machine, a: &[Value]) -> R {
     want_at_least(a, 1, "-")?;
-    let first = int(m, a[0], "-")?;
-    if a.len() == 1 {
-        return val(Value::Int(
-            first.checked_neg().ok_or_else(|| overflow("-"))?,
-        ));
-    }
-    let rest = fold_ints(m, &a[1..], "-", 0, i64::checked_add)?;
-    let Action::Value(Value::Int(rest)) = rest else {
-        return Err(Fault::internal("-"));
+    let first = num(m, a[0], "-")?;
+    let (from, take) = if a.len() == 1 {
+        (Num::Int(0), first)
+    } else {
+        (first, fold_nums(m, &a[1..], "-", Num::Int(0), Num::add)?)
     };
-    val(Value::Int(
-        first.checked_sub(rest).ok_or_else(|| overflow("-"))?,
-    ))
+    let difference = operate(m, "-", Num::sub, from, take)?;
+    number(m, difference)
 }
 
-fn divide(m: &Machine, a: &[Value], who: &str, f: fn(i64, i64) -> Option<i64>) -> R {
+/// `(/ a b ...)`: exact, so `(/ 1 2)` is 1/2; `(/ a)` is 1/a.
+fn div(m: &mut Machine, a: &[Value]) -> R {
+    want_at_least(a, 1, "/")?;
+    m.burn(a.len() as u64)?;
+    let first = num(m, a[0], "/")?;
+    let (mut acc, by) = if a.len() == 1 {
+        (Num::Int(1), a)
+    } else {
+        (first, &a[1..])
+    };
+    for v in by {
+        let x = num(m, *v, "/")?;
+        if x.is_zero() {
+            return fail("/: division by zero".into());
+        }
+        acc = operate(m, "/", Num::div, acc, x)?;
+    }
+    number(m, acc)
+}
+
+/// The division of two numbers that leaves a remainder.
+fn divide(m: &mut Machine, a: &[Value], who: &str, f: fn(Num, Num) -> Option<Num>) -> R {
     want(a, 2, who)?;
-    let (x, y) = (int(m, a[0], who)?, int(m, a[1], who)?);
-    if y == 0 {
+    let (x, y) = (num(m, a[0], who)?, num(m, a[1], who)?);
+    if y.is_zero() {
         return fail(format!("{who}: division by zero"));
     }
-    val(Value::Int(f(x, y).ok_or_else(|| overflow(who))?))
+    let result = operate(m, who, f, x, y)?;
+    number(m, result)
 }
 
 fn quotient(m: &mut Machine, a: &[Value]) -> R {
-    divide(m, a, "quotient", i64::checked_div)
+    divide(m, a, "quotient", Num::quotient)
 }
 
 fn remainder(m: &mut Machine, a: &[Value]) -> R {
-    divide(m, a, "remainder", i64::checked_rem)
+    divide(m, a, "remainder", Num::remainder)
 }
 
 fn modulo(m: &mut Machine, a: &[Value]) -> R {
-    divide(m, a, "modulo", |x, y| {
-        let r = x.checked_rem(y)?;
-        Some(if r != 0 && ((r < 0) != (y < 0)) {
-            r + y
-        } else {
-            r
-        })
-    })
+    divide(m, a, "modulo", Num::modulo)
 }
 
-fn compare(m: &mut Machine, a: &[Value], who: &str, f: fn(i64, i64) -> bool) -> R {
+fn compare(m: &mut Machine, a: &[Value], who: &str, f: fn(Ordering) -> bool) -> R {
     want_at_least(a, 1, who)?;
     m.burn(a.len() as u64)?;
     let mut ok = true;
-    for w in a.windows(2) {
-        ok &= f(int(m, w[0], who)?, int(m, w[1], who)?);
-    }
-    if a.len() == 1 {
-        int(m, a[0], who)?;
+    let mut last = num(m, a[0], who)?;
+    for v in &a[1..] {
+        let x = num(m, *v, who)?;
+        ok &= f(last.cmp(&x));
+        last = x;
     }
     val(Value::Bool(ok))
 }
 
 fn num_eq(m: &mut Machine, a: &[Value]) -> R {
-    compare(m, a, "=", |x, y| x == y)
+    compare(m, a, "=", Ordering::is_eq)
 }
 fn lt(m: &mut Machine, a: &[Value]) -> R {
-    compare(m, a, "<", |x, y| x < y)
+    compare(m, a, "<", Ordering::is_lt)
 }
 fn gt(m: &mut Machine, a: &[Value]) -> R {
-    compare(m, a, ">", |x, y| x > y)
+    compare(m, a, ">", Ordering::is_gt)
 }
 fn le(m: &mut Machine, a: &[Value]) -> R {
-    compare(m, a, "<=", |x, y| x <= y)
+    compare(m, a, "<=", Ordering::is_le)
 }
 fn ge(m: &mut Machine, a: &[Value]) -> R {
-    compare(m, a, ">=", |x, y| x >= y)
+    compare(m, a, ">=", Ordering::is_ge)
 }
 
 fn min(m: &mut Machine, a: &[Value]) -> R {
     want_at_least(a, 1, "min")?;
-    let first = int(m, a[0], "min")?;
-    fold_ints(m, &a[1..], "min", first, |x, y| Some(x.min(y)))
+    let first = num(m, a[0], "min")?;
+    let least = fold_nums(m, &a[1..], "min", first, |x, y| Some(x.min(y)))?;
+    number(m, least)
 }
 
 fn max(m: &mut Machine, a: &[Value]) -> R {
     want_at_least(a, 1, "max")?;
-    let first = int(m, a[0], "max")?;
-    fold_ints(m, &a[1..], "max", first, |x, y| Some(x.max(y)))
+    let first = num(m, a[0], "max")?;
+    let most = fold_nums(m, &a[1..], "max", first, |x, y| Some(x.max(y)))?;
+    number(m, most)
 }
 
 fn abs(m: &mut Machine, a: &[Value]) -> R {
     want(a, 1, "abs")?;
-    val(Value::Int(
-        int(m, a[0], "abs")?
-            .checked_abs()
-            .ok_or_else(|| overflow("abs"))?,
-    ))
+    let n = num(m, a[0], "abs")?;
+    if !n.is_negative() {
+        return val(a[0]);
+    }
+    let n = operate(m, "abs", Num::sub, Num::Int(0), n)?;
+    number(m, n)
 }
 
 fn bit_and(m: &mut Machine, a: &[Value]) -> R {
-    fold_ints(m, a, "bit-and", -1, |x, y| Some(x & y))
+    fold_ints(m, a, "bit-and", -1, |x, y| x & y)
 }
 fn bit_or(m: &mut Machine, a: &[Value]) -> R {
-    fold_ints(m, a, "bit-or", 0, |x, y| Some(x | y))
+    fold_ints(m, a, "bit-or", 0, |x, y| x | y)
 }
 fn bit_xor(m: &mut Machine, a: &[Value]) -> R {
-    fold_ints(m, a, "bit-xor", 0, |x, y| Some(x ^ y))
+    fold_ints(m, a, "bit-xor", 0, |x, y| x ^ y)
 }
 
 fn shift(m: &Machine, a: &[Value], who: &str, left: bool) -> R {
@@ -352,8 +435,13 @@ fn pred(a: &[Value], who: &str, f: impl Fn(Value) -> bool) -> R {
     val(Value::Bool(f(a[0])))
 }
 
-fn is_number(_: &mut Machine, a: &[Value]) -> R {
-    pred(a, "number?", |v| matches!(v, Value::Int(_)))
+fn is_number(m: &mut Machine, a: &[Value]) -> R {
+    pred(a, "number?", |v| {
+        matches!(v, Value::Int(_)) || ratio(m, v).is_some()
+    })
+}
+fn is_integer(_: &mut Machine, a: &[Value]) -> R {
+    pred(a, "integer?", |v| matches!(v, Value::Int(_)))
 }
 fn is_null(_: &mut Machine, a: &[Value]) -> R {
     pred(a, "null?", |v| v == Value::Nil)
@@ -394,9 +482,12 @@ fn is_capability(_: &mut Machine, a: &[Value]) -> R {
 fn not(_: &mut Machine, a: &[Value]) -> R {
     pred(a, "not", |v| v == Value::Bool(false))
 }
-fn eq(_: &mut Machine, a: &[Value]) -> R {
+/// Identity, but for numbers, which have none: a rational being an object
+/// of the heap doesn't show.
+fn eq(m: &mut Machine, a: &[Value]) -> R {
     want(a, 2, "eq?")?;
-    val(Value::Bool(a[0] == a[1]))
+    let same_ratio = ratio(m, a[0]).is_some_and(|x| ratio(m, a[1]) == Some(x));
+    val(Value::Bool(a[0] == a[1] || same_ratio))
 }
 
 fn equal(m: &mut Machine, a: &[Value]) -> R {
@@ -417,6 +508,7 @@ fn equal(m: &mut Machine, a: &[Value]) -> R {
                 work.push((*a1, *a2))?;
                 true
             }
+            (Some(Obj::Ratio(r1)), Some(Obj::Ratio(r2))) => r1 == r2,
             (Some(Obj::Str(s1)), Some(Obj::Str(s2))) => s1 == s2,
             (Some(Obj::Vector(v1)), Some(Obj::Vector(v2))) => {
                 if v1.len() != v2.len() {
@@ -685,9 +777,23 @@ fn string_lt(m: &mut Machine, a: &[Value]) -> R {
 
 fn number_to_string(m: &mut Machine, a: &[Value]) -> R {
     want(a, 1, "number->string")?;
-    let n = int(m, a[0], "number->string")?;
+    let n = num(m, a[0], "number->string")?;
     let mut text = m.heap.text();
     write!(text, "{n}").map_err(|_| Fault::Fatal(Error::OutOfMemory))?;
+    text_string(m, text)
+}
+
+/// The number as a decimal, exactly, or `#f` if it has none that ends.
+fn number_to_decimal(m: &mut Machine, a: &[Value]) -> R {
+    want(a, 1, "number->decimal")?;
+    let n = num(m, a[0], "number->decimal")?;
+    m.burn(RATIO_FUEL)?;
+    if !n.has_decimal() {
+        return val(Value::Bool(false));
+    }
+    let mut text = m.heap.text();
+    n.write_decimal(&mut text)
+        .map_err(|_| Fault::Fatal(Error::OutOfMemory))?;
     text_string(m, text)
 }
 
@@ -695,7 +801,13 @@ fn string_to_number(m: &mut Machine, a: &[Value]) -> R {
     want(a, 1, "string->number")?;
     let s = m.str_of(a[0], "string->number")?;
     m.burn(s.len() as u64 / 16 + 1)?;
-    val(s.parse::<i64>().map_or(Value::Bool(false), Value::Int))
+    match Num::parse(&s) {
+        Ok(n) => {
+            m.burn(RATIO_FUEL)?;
+            number(m, n)
+        }
+        Err(_) => val(Value::Bool(false)),
+    }
 }
 
 fn symbol_to_string(m: &mut Machine, a: &[Value]) -> R {
@@ -837,6 +949,7 @@ fn map_keys(m: &mut Machine, a: &[Value]) -> R {
         .map(|k| {
             HEADER
                 + match k {
+                    Key::Num(Num::Ratio(_)) => HEADER,
                     Key::Str(s) => HEADER + s.len(),
                     _ => 0,
                 }
@@ -848,7 +961,8 @@ fn map_keys(m: &mut Machine, a: &[Value]) -> R {
     for k in keys.drain() {
         values.push(match k {
             Key::Bool(b) => Value::Bool(b),
-            Key::Int(n) => Value::Int(n),
+            Key::Num(Num::Int(n)) => Value::Int(n),
+            Key::Num(Num::Ratio(r)) => Value::Obj(m.heap.ratio(r)?),
             Key::Sym(s) => Value::Sym(s),
             Key::Str(s) => Value::Obj(m.heap.string(s)?),
         })?;

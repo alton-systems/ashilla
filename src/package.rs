@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use crate::error::Error;
 use crate::heap::{ENTRY, HEADER, SLOT};
 use crate::host::{CapId, Effect, Host};
+use crate::number::{Num, Ratio};
 use crate::value::{Key, Obj, Value};
 use crate::vm::{Machine, fatal};
 
@@ -38,6 +39,8 @@ pub enum Data {
     Nil,
     Bool(bool),
     Int(i64),
+    /// A fraction that isn't an integer; [`Data::ratio`] makes one.
+    Ratio(Ratio),
     Str(String),
     Sym(String),
     List(Vec<Data>),
@@ -63,8 +66,23 @@ impl Data {
         }
     }
 
+    /// `num / den`, exactly: in lowest terms, and an integer if it is
+    /// one. `None` if `den` is zero, or if it doesn't fit.
+    pub fn ratio(num: i64, den: i64) -> Option<Data> {
+        Num::new(num.into(), den.into()).map(Data::from)
+    }
+
     pub fn str(s: &str) -> Data {
         Data::Str(s.to_string())
+    }
+}
+
+impl From<Num> for Data {
+    fn from(n: Num) -> Data {
+        match n {
+            Num::Int(n) => Data::Int(n),
+            Num::Ratio(r) => Data::Ratio(r),
+        }
     }
 }
 
@@ -87,6 +105,7 @@ impl std::fmt::Display for Data {
             Data::Bool(true) => f.write_str("#t"),
             Data::Bool(false) => f.write_str("#f"),
             Data::Int(n) => write!(f, "{n}"),
+            Data::Ratio(r) => write!(f, "{r}"),
             Data::Sym(s) => f.write_str(s),
             Data::Str(s) => {
                 f.write_str("\"")?;
@@ -399,6 +418,7 @@ impl Package {
             Data::Nil => Value::Nil,
             Data::Bool(b) => Value::Bool(*b),
             Data::Int(n) => Value::Int(*n),
+            Data::Ratio(r) => Value::Obj(self.m.heap.ratio(*r)?),
             Data::Sym(s) => Value::Sym(self.m.heap.intern(s)?),
             Data::Str(s) => Value::Obj(self.m.heap.string(s.as_str())?),
             Data::List(items) => {
@@ -468,6 +488,7 @@ fn data_bytes(d: &Data, depth: usize) -> Result<usize, Error> {
             .try_fold(0usize, |a, b| Ok(a.saturating_add(b?)))
     };
     Ok(match d {
+        Data::Ratio(_) => HEADER,
         Data::Str(s) => HEADER + s.len(),
         Data::List(items) => HEADER * items.len() + children(items)?,
         Data::Vector(items) => HEADER + SLOT * items.len() + children(items)?,
@@ -508,6 +529,7 @@ fn data_out(m: &mut Machine, package: u64, v: Value, depth: usize) -> Result<Dat
         Value::Cap(local) => return Ok(Data::Cap(CapRef { package, local })),
         Value::Builtin(_) => Shape::Procedure,
         Value::Obj(h) => match m.heap.get(h) {
+            Some(Obj::Ratio(r)) => return Ok(Data::Ratio(*r)),
             Some(Obj::Str(s)) => Shape::Str(s.to_string()),
             Some(Obj::Pair(..)) => Shape::List,
             Some(Obj::Vector(xs)) => Shape::Vector(xs.clone()),
@@ -568,7 +590,7 @@ fn data_out(m: &mut Machine, package: u64, v: Value, depth: usize) -> Result<Dat
                 .map(|(k, v)| {
                     let k = match k {
                         Key::Bool(b) => Data::Bool(b),
-                        Key::Int(n) => Data::Int(n),
+                        Key::Num(n) => Data::from(n),
                         Key::Sym(s) => Data::Sym(m.heap.name(s).to_string()),
                         Key::Str(s) => Data::Str(s.to_string()),
                     };

@@ -630,7 +630,7 @@ impl<'m> Compiler<'m> {
         match d {
             Datum::Int(n) => e.konst(Value::Int(*n))?,
             Datum::Bool(b) => e.konst(Value::Bool(*b))?,
-            Datum::Str(_) | Datum::Vector(_) => self.quote(d, e)?,
+            Datum::Ratio(_) | Datum::Str(_) | Datum::Vector(_) => self.quote(d, e)?,
             Datum::Nil => return Err(msg("() is not an expression; write '()")),
             Datum::Sym(s) => self.variable(*s, e)?,
             Datum::List(_, Some(_)) => return Err(msg("a dotted list is not an expression")),

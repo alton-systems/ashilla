@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use ashilla::{Data, Effect, Error, Event, Host, Limits, Package, check_selections, read_only};
 
 mod generate;
-use generate::{Gen, buffer_call, builtins, form, pick};
+use generate::{Gen, buffer_call, builtins, form, number, numbers_are_reduced, pick};
 
 /// The words that aren't functions of the base library.
 const TOKENS: &[&str] = &[
@@ -68,6 +68,8 @@ const TOKENS: &[&str] = &[
 #[derive(Default, Debug)]
 struct Outcomes {
     ok: usize,
+    /// How many of those gave a rational.
+    rationals: usize,
     syntax: usize,
     compile: usize,
     raised: usize,
@@ -82,7 +84,11 @@ fn run_one(p: &mut Package, src: &str, seen: &mut Outcomes) {
     }));
     match r {
         Err(_) => panic!("panicked on {src:?}"),
-        Ok(Ok(_)) => seen.ok += 1,
+        Ok(Ok(value)) => {
+            assert!(numbers_are_reduced(&value), "{src:?} gave {value}");
+            seen.ok += 1;
+            seen.rationals += usize::from(matches!(value, Data::Ratio(_)));
+        }
         Ok(Err(Error::Syntax(_))) => seen.syntax += 1,
         Ok(Err(Error::Compile(_))) => seen.compile += 1,
         Ok(Err(Error::Raised(_))) => seen.raised += 1,
@@ -124,9 +130,10 @@ fn generated_source_never_panics() {
                 String::from_utf8_lossy(&bytes).into_owned()
             }
             1 => (0..n)
-                .map(|_| {
-                    let words = if g.below(3) == 0 { builtins() } else { TOKENS };
-                    pick(&mut g, words)
+                .map(|_| match g.below(6) {
+                    0 | 1 => pick(&mut g, builtins()).to_string(),
+                    2 => number(&mut g),
+                    _ => pick(&mut g, TOKENS).to_string(),
                 })
                 .collect::<Vec<_>>()
                 .join(" "),
@@ -140,7 +147,7 @@ fn generated_source_never_panics() {
     println!("{seen:?}");
     // Generated forms reach the compiler and the VM, not only the reader.
     assert!(
-        seen.ok > cases / 50 && seen.raised > cases / 20 && seen.limits > 0,
+        seen.ok > cases / 50 && seen.rationals > 0 && seen.raised > cases / 20 && seen.limits > 0,
         "{seen:?}"
     );
     // The generated code may have redefined anything in its module;

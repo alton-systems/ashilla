@@ -46,6 +46,7 @@ mod heap;
 mod host;
 pub mod locate;
 pub mod minimap;
+mod number;
 mod package;
 mod reader;
 pub mod repl;
@@ -59,6 +60,7 @@ pub use host::{
     Selections, Text, Use, answer_lines, check_changes, check_range, check_selections,
     check_selections_after, line_break_before,
 };
+pub use number::Ratio;
 pub use package::{
     Budgeted, CapRef, DEFAULT_LIMITS, Data, Interrupt, Limits, Opaque, Package, Watchdog, delegate,
     transfer,

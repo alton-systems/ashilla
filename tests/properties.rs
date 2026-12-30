@@ -30,6 +30,13 @@ impl Gen {
             _ => self.next() as i64,
         }
     }
+    /// Any number: mostly a fraction, and an integer when it comes out
+    /// whole.
+    fn number(&mut self) -> Data {
+        let n = self.int();
+        let den = self.int();
+        Data::ratio(n, den).unwrap_or(Data::Int(n))
+    }
     fn string(&mut self) -> String {
         let pieces = [
             "a", "Z", " ", "\"", "\\", "\n", "\t", "é", "λ", "⠿", "(", ")", ";", "#", "'",
@@ -51,16 +58,17 @@ impl Gen {
     fn literal(&mut self, depth: u32) -> Data {
         let leaf = depth == 0 || self.below(3) == 0;
         match if leaf {
-            self.below(5)
+            self.below(6)
         } else {
-            5 + self.below(2)
+            6 + self.below(2)
         } {
             0 => Data::Nil,
             1 => Data::Bool(self.below(2) == 0),
             2 => Data::Int(self.int()),
             3 => Data::Str(self.string()),
             4 => Data::Sym(self.symbol()),
-            5 => Data::List(
+            5 => self.number(),
+            6 => Data::List(
                 (0..self.below(5))
                     .map(|_| self.literal(depth - 1))
                     .collect(),
@@ -76,9 +84,10 @@ impl Gen {
     fn data(&mut self, depth: u32) -> Data {
         if depth > 0 && self.below(4) == 0 {
             let mut keys: Vec<Data> = (0..self.below(5))
-                .map(|_| match self.below(3) {
+                .map(|_| match self.below(4) {
                     0 => Data::Int(self.int()),
-                    1 => Data::Str(self.string()),
+                    1 => self.number(),
+                    2 => Data::Str(self.string()),
                     _ => Data::Sym(self.symbol()),
                 })
                 .collect();
@@ -104,6 +113,7 @@ fn write(d: &Data, out: &mut String) {
         Data::Nil => out.push_str("()"),
         Data::Bool(b) => out.push_str(if *b { "#t" } else { "#f" }),
         Data::Int(n) => out.push_str(&n.to_string()),
+        Data::Ratio(r) => out.push_str(&r.to_string()),
         Data::Sym(s) => out.push_str(s),
         Data::Str(s) => {
             out.push('"');

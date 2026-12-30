@@ -99,7 +99,7 @@ fn going_through_the_gate_compiles() {
         let text = m.heap.string("x")?;
         let list = m.heap.pair(Value::Sym(s), Value::Obj(text))?;
         let map = m.heap.map()?;
-        m.heap.map_set(map, Key::Int(1), Value::Obj(list))?;
+        m.heap.map_set(map, Key::Num(Num::Int(1)), Value::Obj(list))?;
         Ok(())
     }
     "#,
