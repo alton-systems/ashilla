@@ -1,0 +1,4 @@
+;; SPDX-License-Identifier: MPL-2.0
+(define o (map-ref caps 'own))
+(buffer-open o "list" "one")
+(buffer-open o "list" "two")

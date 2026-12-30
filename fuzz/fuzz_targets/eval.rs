@@ -1,32 +1,80 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Any text read, compiled and run in a fresh package with small
+//! Any source read, compiled and run in a fresh package with small
 //! budgets: it returns a value or an error, never panics, never reports
 //! an internal error, never goes over its memory budget, and the engine
 //! keeps working afterwards.
+//!
+//! An input that is text is the source. One that isn't is a list of
+//! choices for the generator of `tests/fuzz_smoke.rs`, which makes a few
+//! chunks of it, mostly calls of the buffer functions: a byte changed in
+//! source rarely leaves a valid edit.
+//!
+//! The package may read and edit one buffer, and open its own. They are
+//! the host's, in memory, and no capability reaches a file, so nothing
+//! an input does leaves the process. Whatever it did, the buffer is
+//! sound: its history says how it got to its version, and no selection
+//! is out of the text or inside a character.
 //!
 //! A fresh package per input: one shared between inputs keeps its
 //! `state` across reloads, by design, so an input that fills it leaves
 //! every later input out of memory.
 #![no_main]
 
-use ashilla::{Data, Error, Host, Limits, Package};
+use ashilla::{Data, Effect, Error, Host, Limits, Package, check_selections};
 use libfuzzer_sys::fuzz_target;
+
+#[path = "../../tests/generate/mod.rs"]
+mod generate;
+use generate::{Gen, buffer_call, form};
 
 const LIMITS: Limits = Limits {
     memory: 1 << 20,
     fuel: 100_000,
 };
 
+fn chunks(data: &[u8], buffer_functions: &[String]) -> Vec<String> {
+    if let Ok(source) = std::str::from_utf8(data) {
+        return vec![source.to_string()];
+    }
+    let mut g = Gen::Bytes(data);
+    (0..1 + g.below(6))
+        .map(|_| match g.below(4) {
+            0 => form(&mut g, 4),
+            _ => {
+                let name = &buffer_functions[g.below(buffer_functions.len())];
+                buffer_call(&mut g, name)
+            }
+        })
+        .collect()
+}
+
 fuzz_target!(|data: &[u8]| {
-    let Ok(source) = std::str::from_utf8(data) else {
-        return;
-    };
     let host = Host::new(std::env::temp_dir());
-    let mut p = Package::load_granted("fuzz", &[], vec![], "", &host, LIMITS).unwrap();
-    let result = p.run(source);
-    assert!(!matches!(result, Err(Error::Internal(_))), "{result:?}");
-    assert!(p.memory_used() <= LIMITS.memory);
+    let id = host.new_buffer("é😀\r\nação\n\nlast");
+    host.set_selections(id, vec![(0, 2), (11, 9)]).unwrap();
+    let mut p = Package::load_granted(
+        "fuzz",
+        &[Effect::BufferEdit, Effect::BufferOpen],
+        vec![("buffer", host.buffer_cap(id)), ("own", host.open_cap())],
+        "(define buf (map-ref caps 'buffer)) (define own (map-ref caps 'own))",
+        &host,
+        LIMITS,
+    )
+    .unwrap();
+    let mut names = p.base_names();
+    names.retain(|n| n.starts_with("buffer-"));
+    let chunks = chunks(data, &names);
+    // One input's budget, however many chunks it is.
+    p.set_fuel(LIMITS.fuel / chunks.len() as u64);
+    for source in chunks {
+        let result = p.run(&source);
+        assert!(!matches!(result, Err(Error::Internal(_))), "{result:?}");
+        assert!(p.memory_used() <= LIMITS.memory);
+        let (version, text) = host.buffer(id);
+        assert_eq!(version as usize, host.history(id).len());
+        assert_eq!(check_selections(&text, &host.selections(id)), Ok(()));
+    }
     p.set_fuel(LIMITS.fuel);
     // A second chunk in the same package after the first one, whatever
     // it did (it may have redefined `+` in its module), then a reload,

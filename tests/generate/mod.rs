@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Generated source: forms of any kind, and calls of the buffer
+//! functions in the shape of each. `fuzz_smoke.rs` makes it from random
+//! numbers; the `eval` fuzz target (`fuzz/`), which includes this file,
+//! from libFuzzer's bytes, so that a change to a byte changes a choice
+//! and not a letter.
+
+use std::sync::LazyLock;
+
+/// Where the choices come from.
+pub enum Gen<'a> {
+    Random(u64),
+    /// One byte each; the first of everything once they run out, which
+    /// ends whatever was being made.
+    #[allow(dead_code)]
+    Bytes(&'a [u8]),
+}
+
+impl Gen<'_> {
+    #[allow(dead_code)]
+    pub fn random(seed: u64) -> Self {
+        Gen::Random(seed)
+    }
+
+    pub fn next(&mut self) -> u64 {
+        match self {
+            Gen::Random(x) => {
+                *x ^= *x >> 12;
+                *x ^= *x << 25;
+                *x ^= *x >> 27;
+                x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+            }
+            Gen::Bytes(bytes) => match bytes.split_first() {
+                Some((first, rest)) => {
+                    *bytes = rest;
+                    u64::from(*first)
+                }
+                None => 0,
+            },
+        }
+    }
+
+    pub fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+/// The functions of the base library, which the libFuzzer targets take
+/// as their dictionary too.
+pub fn builtins() -> &'static [&'static str] {
+    static WORDS: LazyLock<Vec<&str>> = LazyLock::new(|| {
+        include_str!("../../fuzz/words.dict")
+            .lines()
+            .filter_map(|l| l.strip_prefix('"')?.strip_suffix('"'))
+            .collect()
+    });
+    &WORDS
+}
+
+const ATOMS: &[&str] = &[
+    "0",
+    "1",
+    "-1",
+    "9223372036854775807",
+    "#t",
+    "#f",
+    "\"s\"",
+    "'x",
+    "'()",
+    "x",
+    "f",
+    "l",
+    "caps",
+    "state",
+    "((lambda (f) (f f)) (lambda (f) (f f)))",
+    "(let l ((v '())) (l (cons v v)))",
+];
+const HEADS: &[&str] = &[
+    "if",
+    "define",
+    "set!",
+    "lambda",
+    "let",
+    "let*",
+    "letrec",
+    "begin",
+    "cond",
+    "and",
+    "or",
+    "when",
+    "unless",
+    "try",
+    "quote",
+    "define-syntax",
+    "syntax-rules",
+    "else",
+    "...",
+    "_",
+];
+
+pub fn pick<'a>(g: &mut Gen, from: &[&'a str]) -> &'a str {
+    from[g.below(from.len())]
+}
+
+/// A balanced form: mostly well formed, so it reaches the compiler and
+/// the VM.
+pub fn form(g: &mut Gen, depth: usize) -> String {
+    if depth == 0 || g.below(3) == 0 {
+        let words = if g.below(3) == 0 { builtins() } else { ATOMS };
+        return pick(g, words).to_string();
+    }
+    let head = match g.below(3) {
+        0 => pick(g, HEADS).to_string(),
+        1 => pick(g, builtins()).to_string(),
+        _ => form(g, depth - 1),
+    };
+    let args: Vec<String> = (0..g.below(4)).map(|_| form(g, depth - 1)).collect();
+    format!("({head} {})", args.join(" "))
+}
+
+/// A byte offset or a line number: mostly a small one, that may be in
+/// range; sometimes one that can't be, or no number at all.
+fn offset(g: &mut Gen) -> String {
+    match g.below(20) {
+        0 => pick(g, &["-1", "9223372036854775807", "-9223372036854775808"]).into(),
+        1 => form(g, 2),
+        _ => g.below(8).to_string(),
+    }
+}
+
+fn text(g: &mut Gen) -> String {
+    match g.below(12) {
+        0 => form(g, 2),
+        _ => pick(
+            g,
+            &[
+                "\"\"",
+                "\"x\"",
+                "\"é\"",
+                "\"😀\"",
+                "\"\\n\"",
+                "\"two\\r\\nlines\"",
+            ],
+        )
+        .into(),
+    }
+}
+
+/// `(list item ...)`, of up to `most` items; sometimes no list.
+fn list_of(g: &mut Gen, most: usize, item: impl Fn(&mut Gen) -> String) -> String {
+    if g.below(20) == 0 {
+        return form(g, 2);
+    }
+    let items: Vec<String> = (0..g.below(most + 1)).map(|_| item(g)).collect();
+    format!("(list {})", items.join(" "))
+}
+
+/// A call of the buffer function `name`, in its own shape, with
+/// arguments that are mostly right.
+pub fn buffer_call(g: &mut Gen, name: &str) -> String {
+    let right = if name == "buffer-open" { "own" } else { "buf" };
+    let cap = match g.below(10) {
+        0 => pick(g, &["own", "buf", "0"]),
+        _ => right,
+    };
+    let args = match name {
+        "buffer-selections" | "buffer-line-count" => String::new(),
+        "buffer-line-of" | "buffer-line" => offset(g),
+        "buffer-read" if g.below(2) == 0 => String::new(),
+        "buffer-read" => format!("{} {}", offset(g), offset(g)),
+        "buffer-open" => format!("{} {}", text(g), text(g)),
+        "buffer-edit" => {
+            let version = match g.below(8) {
+                0 => offset(g),
+                _ => "(car (buffer-selections buf))".into(),
+            };
+            let changes = list_of(g, 2, |g| {
+                format!("(list {} {} {})", offset(g), offset(g), text(g))
+            });
+            let selections = match g.below(2) {
+                0 => String::new(),
+                _ => list_of(g, 2, |g| format!("(list {} {})", offset(g), offset(g))),
+            };
+            format!("{version} {changes} {selections}")
+        }
+        _ => panic!("{name} is new: give it a shape here"),
+    };
+    format!("({name} {cap} {args})")
+}

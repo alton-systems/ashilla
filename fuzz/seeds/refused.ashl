@@ -1,0 +1,5 @@
+;; SPDX-License-Identifier: MPL-2.0
+(define b (map-ref caps 'buffer))
+(try (buffer-edit b 7 '((0 1 "x"))) (lambda (e) e))
+(try (buffer-edit b 0 '((0 2 "x") (1 3 "y"))) (lambda (e) e))
+(try (buffer-read b 3 1) (lambda (e) e))
