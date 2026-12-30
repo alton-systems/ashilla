@@ -2,7 +2,8 @@
 name: Fuzz
 
 # Every night, 30 minutes of libFuzzer on the reader and on the evaluator
-# (fuzz/), starting from what earlier nights found interesting. What breaks
+# (fuzz/), starting from fuzz/seeds and what earlier nights found
+# interesting, with the base library's names as a dictionary. What breaks
 # becomes an issue, with its input as an artifact of the run. A pull
 # request that touches the targets gets one minute of each, and no issue.
 on:
@@ -49,7 +50,10 @@ jobs:
           key: corpus-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: corpus-${{ matrix.target }}-
       - name: fuzz
-        run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time="$SECONDS_EACH" -timeout=20
+        run: |
+          mkdir -p fuzz/corpus/${{ matrix.target }}
+          cargo +nightly fuzz run ${{ matrix.target }} fuzz/corpus/${{ matrix.target }} fuzz/seeds -- \
+            -dict=fuzz/words.dict -max_total_time="$SECONDS_EACH" -timeout=20
         env:
           SECONDS_EACH: ${{ github.event_name == 'pull_request' && '60' || inputs.seconds || '1800' }}
       - uses: actions/upload-artifact@v4

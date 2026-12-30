@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 # libFuzzer targets for ashilla's reader and evaluator, a crate of
 # their own: they need nightly Rust and libFuzzer. Run with
-# `cargo +nightly fuzz run reader` (or `eval`) from the root;
+# `cargo +nightly fuzz run reader fuzz/corpus/reader fuzz/seeds --
+# -dict=fuzz/words.dict` (or `eval`) from the root;
 # tests/fuzz_smoke.rs runs the same entry points on stable, in CI, and
 # .github/workflows/fuzz.yml runs these every night.
 [package]

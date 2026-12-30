@@ -47,9 +47,11 @@ skills/ashilla/    # the skill; tests/docs.rs runs its code
 - Before each commit: `cargo fmt`, `cargo clippy --all-targets -- -D
   warnings`, `cargo test`.
 - **New state goes into the fuzzer in the same pull request**: a special
-  form, a builtin, an effect or a kind of value goes into the words of
-  `tests/fuzz_smoke.rs`, and into `fuzz/` when the targets couldn't reach
-  it. A bug the fuzzer finds is committed with its input as a test.
+  form, an effect or a kind of value goes into the generator the fuzzers
+  share (`tests/generate/`), a builtin into `fuzz/words.dict` (a test
+  fails without it), and the targets in `fuzz/` get whatever else they need to
+  reach it: a capability, a seed. A bug the fuzzer finds is committed
+  with its input as a test.
 - A new way for a package to reach something gets an attack in
   `tests/attacks.rs` or `tests/capabilities.rs`; whatever grows with what
   a package does gets a row in `tests/real_heap.rs` or

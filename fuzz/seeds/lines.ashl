@@ -1,0 +1,5 @@
+;; SPDX-License-Identifier: MPL-2.0
+(define b (map-ref caps 'buffer))
+(buffer-line-count b)
+(buffer-line-of b 4)
+(buffer-line b 1)

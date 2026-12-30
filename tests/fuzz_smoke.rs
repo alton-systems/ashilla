@@ -11,20 +11,10 @@ use std::collections::BTreeMap;
 
 use ashilla::{Data, Effect, Error, Event, Host, Limits, Package, check_selections, read_only};
 
-struct Gen(u64);
+mod generate;
+use generate::{Gen, buffer_call, builtins, form, pick};
 
-impl Gen {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
-    }
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-}
-
+/// The words that aren't functions of the base library.
 const TOKENS: &[&str] = &[
     "(",
     "(",
@@ -68,132 +58,12 @@ const TOKENS: &[&str] = &[
     "define-syntax",
     "syntax-rules",
     "try",
-    "car",
-    "cdr",
-    "cons",
-    "list",
-    "apply",
-    "map",
-    "vector",
-    "make-vector",
-    "vector-set!",
-    "make-map",
-    "map-set!",
-    "string-append",
-    "codes->string",
-    "eval-in",
-    "raise",
-    "error",
-    "read-file",
-    "narrow",
-    "buffer-read",
-    "buffer-selections",
-    "buffer-line-count",
-    "buffer-line-of",
-    "buffer-line",
-    "buffer-edit",
-    "buffer-open",
     "caps",
     "state",
-    "repr",
-    "equal?",
-    "+",
-    "*",
-    "quotient",
     ";",
     "\n",
     " ",
 ];
-
-const ATOMS: &[&str] = &[
-    "0",
-    "1",
-    "-1",
-    "9223372036854775807",
-    "#t",
-    "#f",
-    "\"s\"",
-    "'x",
-    "'()",
-    "x",
-    "f",
-    "l",
-    "caps",
-    "state",
-    "car",
-    "cdr",
-    "cons",
-    "list",
-    "apply",
-    "map",
-    "vector",
-    "make-vector",
-    "vector-set!",
-    "vector-ref",
-    "make-map",
-    "map-set!",
-    "map-ref",
-    "string-append",
-    "codes->string",
-    "eval-in",
-    "raise",
-    "error",
-    "read-file",
-    "narrow",
-    "buffer-read",
-    "buffer-selections",
-    "buffer-line-count",
-    "buffer-line-of",
-    "buffer-line",
-    "buffer-edit",
-    "buffer-open",
-    "repr",
-    "equal?",
-    "+",
-    "*",
-    "quotient",
-    "length",
-    "reverse",
-    "((lambda (f) (f f)) (lambda (f) (f f)))",
-    "(let l ((v '())) (l (cons v v)))",
-];
-const HEADS: &[&str] = &[
-    "if",
-    "define",
-    "set!",
-    "lambda",
-    "let",
-    "let*",
-    "letrec",
-    "begin",
-    "cond",
-    "and",
-    "or",
-    "when",
-    "unless",
-    "try",
-    "quote",
-    "define-syntax",
-    "syntax-rules",
-    "else",
-    "...",
-    "_",
-];
-
-/// A balanced form: mostly well formed, so it reaches the compiler and
-/// the VM.
-fn form(g: &mut Gen, depth: usize) -> String {
-    if depth == 0 || g.below(3) == 0 {
-        return ATOMS[g.below(ATOMS.len())].to_string();
-    }
-    let head = if g.below(2) == 0 {
-        HEADS[g.below(HEADS.len())].to_string()
-    } else {
-        form(g, depth - 1)
-    };
-    let args: Vec<String> = (0..g.below(4)).map(|_| form(g, depth - 1)).collect();
-    format!("({head} {})", args.join(" "))
-}
 
 #[derive(Default, Debug)]
 struct Outcomes {
@@ -223,6 +93,15 @@ fn run_one(p: &mut Package, src: &str, seen: &mut Outcomes) {
 }
 
 #[test]
+fn every_builtin_is_in_the_words() {
+    let host = Host::new(std::env::temp_dir());
+    let p = Package::load("words", &[], "", &host).unwrap();
+    let mut words = builtins().to_vec();
+    words.sort();
+    assert_eq!(words, p.base_names(), "fuzz/words.dict is out of date");
+}
+
+#[test]
 fn generated_source_never_panics() {
     let host = Host::new(std::env::temp_dir());
     let limits = Limits {
@@ -230,7 +109,7 @@ fn generated_source_never_panics() {
         fuel: 200_000,
     };
     let mut p = Package::load_granted("fuzz", &[], vec![], "", &host, limits).unwrap();
-    let mut g = Gen(0x5eed);
+    let mut g = Gen::random(0x5eed);
     let cases = if cfg!(debug_assertions) {
         3_000
     } else {
@@ -245,7 +124,10 @@ fn generated_source_never_panics() {
                 String::from_utf8_lossy(&bytes).into_owned()
             }
             1 => (0..n)
-                .map(|_| TOKENS[g.below(TOKENS.len())])
+                .map(|_| {
+                    let words = if g.below(3) == 0 { builtins() } else { TOKENS };
+                    pick(&mut g, words)
+                })
                 .collect::<Vec<_>>()
                 .join(" "),
             _ => (0..1 + g.below(3))
@@ -272,80 +154,6 @@ fn generated_source_never_panics() {
 
 const TEXTS: &[&str] = &["", "a", "one\ntwo\r\n", "\n\n", "é😀\r\nação"];
 
-fn pick<'a>(g: &mut Gen, from: &[&'a str]) -> &'a str {
-    from[g.below(from.len())]
-}
-
-/// A byte offset or a line number: mostly a small one, that may be in
-/// range; sometimes one that can't be, or no number at all.
-fn offset(g: &mut Gen) -> String {
-    match g.below(20) {
-        0 => pick(g, &["-1", "9223372036854775807", "-9223372036854775808"]).into(),
-        1 => form(g, 2),
-        _ => g.below(8).to_string(),
-    }
-}
-
-fn text(g: &mut Gen) -> String {
-    match g.below(12) {
-        0 => form(g, 2),
-        _ => pick(
-            g,
-            &[
-                "\"\"",
-                "\"x\"",
-                "\"é\"",
-                "\"😀\"",
-                "\"\\n\"",
-                "\"two\\r\\nlines\"",
-            ],
-        )
-        .into(),
-    }
-}
-
-/// `(list item ...)`, of up to `most` items; sometimes no list.
-fn list_of(g: &mut Gen, most: usize, item: impl Fn(&mut Gen) -> String) -> String {
-    if g.below(20) == 0 {
-        return form(g, 2);
-    }
-    let items: Vec<String> = (0..g.below(most + 1)).map(|_| item(g)).collect();
-    format!("(list {})", items.join(" "))
-}
-
-/// A call of the buffer function `name`, in its own shape, with
-/// arguments that are mostly right.
-fn buffer_call(g: &mut Gen, name: &str) -> String {
-    let right = if name == "buffer-open" { "own" } else { "buf" };
-    let cap = match g.below(10) {
-        0 => pick(g, &["own", "buf", "0"]),
-        _ => right,
-    };
-    let args = match name {
-        "buffer-selections" | "buffer-line-count" => String::new(),
-        "buffer-line-of" | "buffer-line" => offset(g),
-        "buffer-read" if g.below(2) == 0 => String::new(),
-        "buffer-read" => format!("{} {}", offset(g), offset(g)),
-        "buffer-open" => format!("{} {}", text(g), text(g)),
-        "buffer-edit" => {
-            let version = match g.below(8) {
-                0 => offset(g),
-                _ => "(car (buffer-selections buf))".into(),
-            };
-            let changes = list_of(g, 2, |g| {
-                format!("(list {} {} {})", offset(g), offset(g), text(g))
-            });
-            let selections = match g.below(2) {
-                0 => String::new(),
-                _ => list_of(g, 2, |g| format!("(list {} {})", offset(g), offset(g))),
-            };
-            format!("{version} {changes} {selections}")
-        }
-        _ => panic!("{name} is new: give it a shape here"),
-    };
-    format!("({name} {cap} {args})")
-}
-
 /// The buffer functions, on a buffer with text and selections in it. A
 /// form that asks for something wrong is refused, and leaves the buffer
 /// as sound as one that is performed.
@@ -355,7 +163,7 @@ fn generated_buffer_calls_leave_the_buffer_sound() {
         memory: 1 << 20,
         fuel: 200_000,
     };
-    let mut g = Gen(0xb0ffe5);
+    let mut g = Gen::random(0xb0ffe5);
     let cases = if cfg!(debug_assertions) {
         2_000
     } else {
@@ -416,4 +224,38 @@ fn generated_buffer_calls_leave_the_buffer_sound() {
     for (name, (performed, refused)) in &used {
         assert!(*performed > 0 && *refused > 0, "{name}: {used:?}");
     }
+}
+
+/// The programs the libFuzzer targets start from still run as they are, and
+/// use every buffer function.
+#[test]
+fn the_fuzz_seeds_use_every_buffer_function() {
+    let mut unused: Vec<String> = Vec::new();
+    let mut performed: Vec<&str> = Vec::new();
+    for entry in std::fs::read_dir("fuzz/seeds").unwrap() {
+        let path = entry.unwrap().path();
+        let host = Host::new(std::env::temp_dir());
+        let id = host.new_buffer("one\ntwo\r\n");
+        let mut p = Package::load_granted(
+            "fuzz",
+            &[Effect::BufferEdit, Effect::BufferOpen],
+            vec![("buffer", host.buffer_cap(id)), ("own", host.open_cap())],
+            "",
+            &host,
+            ashilla::DEFAULT_LIMITS,
+        )
+        .unwrap();
+        if let Err(e) = p.run(&std::fs::read_to_string(&path).unwrap()) {
+            panic!("{}: {e}", path.display());
+        }
+        unused = p.base_names();
+        performed.extend(host.log().iter().filter_map(|event| match event {
+            Event::Used {
+                op, allowed: true, ..
+            } => Some(*op),
+            _ => None,
+        }));
+    }
+    unused.retain(|n| n.starts_with("buffer-") && !performed.contains(&n.as_str()));
+    assert!(unused.is_empty(), "no seed uses {unused:?}");
 }

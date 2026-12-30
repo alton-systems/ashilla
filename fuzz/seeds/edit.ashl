@@ -1,0 +1,5 @@
+;; SPDX-License-Identifier: MPL-2.0
+(define b (map-ref caps 'buffer))
+(let ((s (buffer-read b)))
+  (buffer-edit b (car s) (list (list 0 1 "é") (list 2 3 ""))))
+(buffer-read b 0 2)
