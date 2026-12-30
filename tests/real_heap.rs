@@ -2,7 +2,7 @@
 
 //! The budget against the real heap. The other memory tests compare the
 //! budget with itself; this one counts what the allocator really holds.
-//! Both holes PR #89 found in the accounting were invisible to every
+//! Both holes ae's PR #89 found in the accounting were invisible to every
 //! test until the bench measured this, so it runs in CI as a test.
 //!
 //! Each row fills a package's 4 MiB budget one way, collects, and
@@ -90,12 +90,12 @@ fn the_live_heap_stays_within_twice_what_is_charged() {
             "(let loop ((l '())) (map-set! state 'l l) (loop (cons (lambda () l) l)))",
         ),
         (
-            "symbols with 64 KiB names (PR #89's first hole)",
+            "symbols with 64 KiB names (ae's PR #89: first hole)",
             "(let grow ((s \"x\") (n 0)) (if (< n 16) (grow (string-append s s) (+ n 1)) \
              (let loop ((i 0)) (string->symbol (string-append s (number->string i))) (loop (+ i 1)))))",
         ),
         (
-            "procedures from separate compiles (PR #89's second hole)",
+            "procedures from separate compiles (ae's PR #89: second hole)",
             &kept_compiles,
         ),
     ];

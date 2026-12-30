@@ -11,7 +11,7 @@
 //! copy with `rustc`. The crate has no dependencies, so `rustc` alone
 //! builds it.
 //!
-//! Two of the probes are the two holes PR #89 found in the accounting,
+//! Two of the probes are the two holes ae's PR #89 found in the accounting,
 //! as they were written then (the second with the closure constructor
 //! renamed to today's):
 //!
@@ -107,7 +107,7 @@ fn going_through_the_gate_compiles() {
     .unwrap();
 }
 
-// --- Hole 1: string->symbol (PR #89, before 7ebd482) ---------------------
+// --- Hole 1: string->symbol (ae's PR #89, before ae's 7ebd482) ---------------------
 
 #[test]
 fn pr_89_string_to_symbol_does_not_compile() {
@@ -166,7 +166,7 @@ fn what_is_charged_cannot_be_set_outside_the_heap() {
     );
 }
 
-// --- Hole 2: code compiled by eval-in (PR #89, before 7ebd482) ---------------
+// --- Hole 2: code compiled by eval-in (ae's PR #89, before ae's 7ebd482) ---------------
 
 #[test]
 fn pr_89_eval_in_does_not_compile() {
@@ -213,7 +213,7 @@ fn an_object_cannot_be_stored_without_the_gate() {
 
 #[test]
 fn an_object_cannot_be_grown_in_place_outside_the_heap() {
-    // PR #89 handed out `&mut Obj`; a vector could be pushed to.
+    // ae's PR #89 handed out `&mut Obj`; a vector could be pushed to.
     refused(
         r#"fn grow(m: &mut Machine, h: Handle) {
             if let Some(slot) = m.heap.get_mut(h) { let _ = slot; }

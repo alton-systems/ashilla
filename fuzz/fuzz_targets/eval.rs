@@ -10,8 +10,8 @@
 //! every later input out of memory.
 #![no_main]
 
-use libfuzzer_sys::fuzz_target;
 use ashilla::{Data, Error, Host, Limits, Package};
+use libfuzzer_sys::fuzz_target;
 
 const LIMITS: Limits = Limits {
     memory: 1 << 20,

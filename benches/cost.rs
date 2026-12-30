@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Question 3 on our own Lisp: what does it cost? The same sections as
-//! `spikes/luau-spike/benches/cost.rs`.
+//! Question 3 of `docs/report.md`: what does it cost? The same sections
+//! as the Luau spike's bench.
 //!
-//! Run with `cargo bench -p ashilla --bench cost`; `--quick` (CI)
+//! Run with `cargo bench --bench cost`; `--quick` (CI)
 //! does fewer repetitions. Memory is live heap, counted by a wrapping
 //! global allocator, as in the other spikes. The allocator is the one
 //! `unsafe` here: it is measuring equipment in the bench, a separate
